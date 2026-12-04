@@ -1,0 +1,98 @@
+:root {
+  font-family: system-ui, -apple-system, sans-serif;
+  color: #111827;
+  background: #f8fafc;
+}
+body {
+  margin: 0;
+}
+.app-shell {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px;
+}
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.ref-badge {
+  background: #e0f2fe;
+  color: #0369a1;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.msg {
+  padding: 12px 16px;
+  border-radius: 10px;
+  line-height: 1.45;
+}
+.msg-user {
+  background: #1d4ed8;
+  color: white;
+  align-self: flex-end;
+  max-width: 75%;
+}
+.msg-assistant {
+  background: white;
+  border: 1px solid #e2e8f0;
+  align-self: flex-start;
+  max-width: 90%;
+}
+.preview-card {
+  border: 2px solid #f59e0b;
+  background: #fffbeb;
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 8px;
+}
+.preview-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+.btn-approve {
+  background: #15803d;
+  color: white;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.btn-reject {
+  background: #b91c1c;
+  color: white;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.chat-form {
+  display: flex;
+  gap: 8px;
+}
+.chat-input {
+  flex: 1;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 1rem;
+}
+.btn-send {
+  background: #1d4ed8;
+  color: white;
+  border: none;
+  padding: 10px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+

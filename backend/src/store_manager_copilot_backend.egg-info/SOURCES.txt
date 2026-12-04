@@ -1,0 +1,11 @@
+pyproject.toml
+src/__init__.py
+src/config.py
+src/db/__init__.py
+src/db/connection.py
+src/models/__init__.py
+src/store_manager_copilot_backend.egg-info/PKG-INFO
+src/store_manager_copilot_backend.egg-info/SOURCES.txt
+src/store_manager_copilot_backend.egg-info/dependency_links.txt
+src/store_manager_copilot_backend.egg-info/requires.txt
+src/store_manager_copilot_backend.egg-info/top_level.txt
