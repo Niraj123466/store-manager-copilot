@@ -4,15 +4,54 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
+from fastapi import HTTPException
+
 from agents.insights_agent import InsightsAgent
+from db.connection import immediate_transaction
 from repositories.audit_and_actions import AuditRepository
 
 
 def _detect_insight_activity(message: str) -> tuple[str | None, dict[str, Any]]:
     m = message.lower()
+    # Do not hijack explicit execution/write commands that mention words like "today", "priority", or "low stock".
+    write_markers = (
+        "replenish",
+        "requisition",
+        "transfer",
+        "stock count",
+        "stock-count",
+        "cycle count",
+        "mismatch",
+        "investigat",
+        "dispos",
+        "shelf-refill",
+        "shelf refill",
+        "merchandising",
+        "price label",
+        "price correction",
+        "promotion",
+        "markdown",
+        "discrepancy",
+        "supplier follow",
+        "complaint",
+        "refund",
+        "roster",
+        "checklist",
+        "maintenance",
+        "safety",
+        "incident",
+        "area manager",
+        "close task",
+        "update task",
+        "reschedule",
+        "escalate",
+    )
+    if any(tok in m for tok in write_markers):
+        return (None, {})
     if "yesterday" in m and ("sales" in m or "target" in m):
         return ("ACT-01", {})
     if "seven days" in m or "7 days" in m or "trend" in m:
@@ -58,14 +97,30 @@ class Coordinator:
         self._ref_iso = reference_date_iso
         self._execution = execution_agent
 
+    def ensure_session_owner(self, session_id: str, actor_id: str | None = None) -> None:
+        owner = actor_id or self._actor_id
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with immediate_transaction(self._conn):
+            row = self._conn.execute(
+                "SELECT store_id, actor_id FROM session_owners WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO session_owners (session_id, store_id, actor_id, created_at) VALUES (?, ?, ?, ?)",
+                    (session_id, self._store_id, owner, now),
+                )
+            elif row["store_id"] != self._store_id or row["actor_id"] != owner:
+                raise HTTPException(status_code=403, detail="Session belongs to another actor or store")
+
     def _save_turn(self, session_id: str, role: str, content: str, metadata: dict[str, Any]) -> None:
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._conn.execute(
-            """INSERT INTO conversation_turns (session_id, role, content, metadata_json, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (session_id, role, content, json.dumps(metadata, sort_keys=True), now),
-        )
-        self._conn.commit()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """INSERT INTO conversation_turns (session_id, role, content, metadata_json, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (session_id, role, content, json.dumps(metadata, sort_keys=True), now),
+            )
 
     def _get_last_assistant_metadata(self, session_id: str) -> dict[str, Any]:
         row = self._conn.execute(
@@ -76,7 +131,8 @@ class Coordinator:
         ).fetchone()
         return json.loads(row["metadata_json"]) if row else {}
 
-    def handle_message(self, session_id: str, message: str) -> dict[str, Any]:
+    def handle_message(self, session_id: str, message: str, actor_id: str | None = None) -> dict[str, Any]:
+        self.ensure_session_owner(session_id, actor_id=actor_id)
         last_meta = self._get_last_assistant_metadata(session_id)
         self._save_turn(session_id, "user", message, {})
 
@@ -133,4 +189,49 @@ class Coordinator:
             "insight_data": None,
             "pending_action": None,
         }
+
+    def handle_message_stream(
+        self, session_id: str, message: str, actor_id: str | None = None
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Stream SSE-ready (event, payload) tuples for chat responses."""
+        self.ensure_session_owner(session_id, actor_id=actor_id)
+        last_meta = self._get_last_assistant_metadata(session_id)
+        activity, params = _detect_insight_activity(message)
+        m_lower = message.lower()
+        is_followup = ("lowest stock" in m_lower or "those" in m_lower) and last_meta.get("activity") == "ACT-05"
+
+        if activity is not None and not is_followup:
+            self._save_turn(session_id, "user", message, {})
+            stream, data = self._insights.handle_stream(activity, params)
+            chunks: list[str] = []
+            for delta in stream:
+                chunks.append(delta)
+                yield ("chunk", {"delta": delta})
+            reply = "".join(chunks)
+            self._audit.log_event(
+                store_id=self._store_id,
+                actor_id=self._actor_id,
+                event_type="insight_query",
+                operation=activity,
+                inputs={"session_id": session_id, "params": params},
+                outcome="success",
+            )
+            self._save_turn(session_id, "assistant", reply, {"activity": activity, "insight_data": data})
+            yield (
+                "done",
+                {
+                    "session_id": session_id,
+                    "reply": reply,
+                    "agent_used": "InsightsAgent",
+                    "reference_date": self._ref_iso,
+                    "insight_data": data,
+                    "pending_action": None,
+                },
+            )
+            return
+
+        resp = self.handle_message(session_id, message)
+        if resp.get("reply"):
+            yield ("chunk", {"delta": resp["reply"]})
+        yield ("done", resp)
 

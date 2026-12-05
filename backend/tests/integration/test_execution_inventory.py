@@ -12,7 +12,10 @@ from db.connection import get_connection
 def _client():
     conn = get_connection(":memory:")
     app = create_app(settings=Settings(), db_conn=conn)
-    return TestClient(app), app.state.execution_agent, conn
+    client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
+    return client, app.state.execution_agent, conn
 
 
 def _preview_and_approve(client: TestClient, exec_agent, action_type: str, payload: dict, summary: str):
@@ -91,6 +94,130 @@ def test_act_13_stock_transfer_wh002_to_store001_and_reject_arbitrary() -> None:
     )
     fail_resp = client.post(f"/api/actions/{bad['pending_action']['action_id']}/approve").json()
     assert fail_resp["status"] == "failed"
+
+
+def test_act_13_nl_chat_full_workflow_and_validation() -> None:
+    client, exec_agent, conn = _client()
+    wh_before = conn.execute(
+        "SELECT available_qty FROM inventory_balances WHERE store_id='WH-002' AND product_id='SKU-001'"
+    ).fetchone()[0]
+    st_before = conn.execute(
+        "SELECT available_qty FROM inventory_balances WHERE store_id='STORE-001' AND product_id='SKU-001'"
+    ).fetchone()[0]
+
+    # 1. Full NL workflow: chat -> preview -> approve -> persisted record -> ref_id lookup
+    chat_resp = client.post(
+        "/api/chat",
+        json={"session_id": "s13-nl", "message": "Request transfer of 25 SKU-001 from WH-002 to STORE-001"},
+    )
+    assert chat_resp.status_code == 200
+    pa = chat_resp.json()["pending_action"]
+    assert pa is not None
+    assert pa["action_type"] == "create_stock_transfer_request"
+    assert pa["payload"]["source_location_id"] == "WH-002"
+    assert pa["payload"]["destination_location_id"] == "STORE-001"
+    assert pa["payload"]["quantity"] == 25
+
+    app_resp = client.post(f"/api/actions/{pa['action_id']}/approve")
+    assert app_resp.status_code == 200
+    app_json = app_resp.json()
+    assert app_json["status"] == "executed"
+    ref_id = app_json["reference_id"]
+    assert ref_id and ref_id.startswith("REQ-")
+
+    rec_resp = client.get(f"/api/records/{ref_id}")
+    assert rec_resp.status_code == 200
+    rec = rec_resp.json()
+    assert rec["request_type"] == "stock_transfer"
+    assert rec["source_location_id"] == "WH-002"
+    assert rec["destination_location_id"] == "STORE-001"
+    assert rec["product_id"] == "SKU-001"
+    assert rec["quantity"] == 25
+    assert rec["status"] == "Pending Approval"
+
+    # 2. Duplicate approval is idempotent and does not create a second operational_requests row
+    dup_resp = client.post(f"/api/actions/{pa['action_id']}/approve")
+    assert dup_resp.status_code == 200
+    assert dup_resp.json()["reference_id"] == ref_id
+    req_count = conn.execute("SELECT COUNT(*) FROM operational_requests WHERE request_type='stock_transfer'").fetchone()[0]
+    assert req_count == 1
+
+    # 3. Reversed phrase order ("to STORE-001 from WH-002")
+    rev_resp = client.post(
+        "/api/chat",
+        json={"session_id": "s13-nl", "message": "Request transfer of 15 SKU-001 to STORE-001 from WH-002"},
+    )
+    assert rev_resp.status_code == 200
+    rev_pa = rev_resp.json()["pending_action"]
+    assert rev_pa is not None
+    assert rev_pa["action_type"] == "create_stock_transfer_request"
+    assert rev_pa["payload"]["source_location_id"] == "WH-002"
+    assert rev_pa["payload"]["destination_location_id"] == "STORE-001"
+
+    # 4. Rejection does not create a transfer request
+    rej_resp = client.post(f"/api/actions/{rev_pa['action_id']}/reject")
+    assert rej_resp.status_code == 200
+    assert rej_resp.json()["status"] == "rejected"
+    assert conn.execute("SELECT COUNT(*) FROM operational_requests WHERE request_type='stock_transfer'").fetchone()[0] == 1
+
+    # 5. Clarification / rejection cases (no preview created)
+    for bad_msg in (
+        "Request transfer of SKU-001 from WH-002",          # quantity omitted; SKU-001/WH-002 digits ignored
+        "Request transfer of -5 SKU-001 from WH-002",       # negative quantity
+        "Request transfer of 0 SKU-001 from WH-002",        # zero quantity
+        "Request transfer of 15 SKU-001 from STORE-002 to STORE-001",  # unauthorized source
+        "Request transfer of 15 SKU-001 from WH-002 to STORE-002",     # unauthorized destination
+        "Request transfer of 15 SKU-001 WH-002 STORE-001",             # ambiguous locations (no from/to)
+        "Request transfer of 15 SKU-999 from WH-002",                  # invalid SKU
+    ):
+        resp = client.post("/api/chat", json={"session_id": "s13-nl", "message": bad_msg})
+        assert resp.status_code == 200
+        assert resp.json()["pending_action"] is None, f"Unexpected preview for: {bad_msg}"
+
+    # 6. Direct invalid SKU / invalid destination fail closed at execution boundary
+    bad_sku = exec_agent.create_preview(
+        session_id="s13-nl",
+        action_type="create_stock_transfer_request",
+        payload={"source_location_id": "WH-002", "destination_location_id": "STORE-001", "product_id": "SKU-999", "quantity": 5},
+        preview_summary="Invalid SKU transfer",
+    )
+    assert client.post(f"/api/actions/{bad_sku['pending_action']['action_id']}/approve").json()["status"] == "failed"
+
+    bad_dst = exec_agent.create_preview(
+        session_id="s13-nl",
+        action_type="create_stock_transfer_request",
+        payload={"source_location_id": "WH-002", "destination_location_id": "STORE-002", "product_id": "SKU-001", "quantity": 5},
+        preview_summary="Invalid dst transfer",
+    )
+    assert client.post(f"/api/actions/{bad_dst['pending_action']['action_id']}/approve").json()["status"] == "failed"
+
+    # Inventory remains untouched
+    wh_after = conn.execute(
+        "SELECT available_qty FROM inventory_balances WHERE store_id='WH-002' AND product_id='SKU-001'"
+    ).fetchone()[0]
+    st_after = conn.execute(
+        "SELECT available_qty FROM inventory_balances WHERE store_id='STORE-001' AND product_id='SKU-001'"
+    ).fetchone()[0]
+    assert wh_after == wh_before == 200
+    assert st_after == st_before == 0
+    assert conn.execute("SELECT COUNT(*) FROM operational_requests WHERE request_type='stock_transfer'").fetchone()[0] == 1
+
+
+def test_nl_parser_rejects_negative_zero_huge_quantities_and_invalid_ids() -> None:
+    client, _, _ = _client()
+    for bad_msg in (
+        "Replenish SKU-001 -5",
+        "Replenish SKU-001 0",
+        "Replenish SKU-001 999999999999999",
+        "Raise purchase requisition for SKU-999 quantity 10 low stock",
+        "Request disposal of -3 SKU-005 expired produce",
+        "Send supplier follow-up for DEL-999 please confirm ETA",
+        "Raise refund approval for TX-9999 SKU-001 amount 2.50",
+        "Close task TSK-999 spill cleaned",
+    ):
+        resp = client.post("/api/chat", json={"session_id": "s-bl02", "message": bad_msg})
+        assert resp.status_code == 200
+        assert resp.json()["pending_action"] is None, f"Unexpected preview for: {bad_msg}"
 
 
 def test_act_14_15_16_17_18_inventory_and_pricing_activities() -> None:

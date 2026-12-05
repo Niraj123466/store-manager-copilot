@@ -4,6 +4,21 @@ AI-assisted retail store operations copilot supporting **30 mandatory activities
 
 ## Architecture Overview
 
+```mermaid
+flowchart LR
+    UI["React + Vite UI (5173)"] -->|"POST /api/chat/stream (SSE)"| API["FastAPI (8000)"]
+    UI -->|"POST /api/actions/{id}/approve or /reject"| API
+    API --> Coord["Coordinator"]
+    Coord -->|"ACT-01..10 + follow-ups"| Insights["InsightsAgent (Read-Only)"]
+    Coord -->|"ACT-11..30"| Exec["ExecutionAgent (Preview -> Approve Gate)"]
+    Insights --> Calc["Deterministic Calculators + ReadOnlyStoreRepository"]
+    Exec --> Pending["PendingActionRepository (BEGIN IMMEDIATE)"]
+    Exec --> Tools["ExecutionToolkit + WriteStoreRepository"]
+    Calc --> DB[("SQLite (store_copilot.db)")]
+    Pending --> DB
+    Tools --> DB
+```
+
 - **Backend (`backend/`)**: Python 3.12, FastAPI, Pydantic v2, SQLite (`backend/src/db/schema.sql`), `google-genai` (`GeminiLLMClient` with `DeterministicFallbackLLMClient` when `GEMINI_API_KEY` is unset).
 - **Frontend (`frontend/`)**: React 18, Vite, TypeScript (`frontend/src/App.tsx`).
 - **Agents & Tools (`backend/src/agents/`, `backend/src/tools/`)**:
@@ -64,4 +79,15 @@ npm run test:e2e
 - Plan & Contracts: `specs/001-store-manager-copilot/plan.md`, `specs/001-store-manager-copilot/contracts/api-and-tools.md`
 - ADRs: `docs/decisions/README.md`
 - Interview Prep: `docs/interview/architecture-and-qa.md`
+- AI Usage Evidence: `docs/ai-usage.md`
+
+## Demo Walkthrough & Known Limitations
+- **Insights-to-Action Demo**:
+  1. Ask `Which products are out of stock or below reorder level?` (`ACT-05`).
+  2. Follow up with `Assign replenishment to Ravi` (`ACT-11` resolves `SKU-001` from context and `STF-001` from name, computes `60` units from `target_stock_level`, and renders an Action Preview).
+  3. Click **Approve** to persist the task and receive its `TSK-...` Reference ID (verified via `GET /api/records/{ref_id}` with a bearer token from `POST /api/auth/login`, which the React UI acquires automatically).
+- **Known Limitations**:
+  - Local simulation only (SQLite, single store `STORE-001`, mock notifications/POS/ERP/HR; no live external integrations).
+  - Single-manager (`MGR-001`) local bearer-token session (`POST /api/auth/login`, optional `AUTH_SECRET`) without multi-user/multi-store RBAC.
+  - Natural-language chat routing uses deterministic pattern + entity extraction (`nl_action_parser.py`) so all 30 activities work offline without requiring an LLM API key.
 

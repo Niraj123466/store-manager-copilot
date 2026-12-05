@@ -30,7 +30,12 @@ test.describe("Store Manager Copilot Web UI", () => {
     const refText = (await refBadge.innerText()).replace("Reference ID:", "").trim();
     expect(refText.length).toBeGreaterThan(0);
 
-    const recordResp = await request.get(`http://127.0.0.1:8000/api/records/${refText}`);
+    const loginResp = await request.post("http://127.0.0.1:8000/api/auth/login", { data: {} });
+    expect(loginResp.status()).toBe(200);
+    const { access_token } = await loginResp.json();
+    const recordResp = await request.get(`http://127.0.0.1:8000/api/records/${refText}`, {
+      headers: { Authorization: `Bearer ${access_token}` },
+    });
     expect(recordResp.status()).toBe(200);
     const recordJson = await recordResp.json();
     expect(recordJson.store_id).toBe("STORE-001");

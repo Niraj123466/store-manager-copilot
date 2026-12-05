@@ -191,3 +191,10 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS session_owners (
+    session_id TEXT PRIMARY KEY,
+    store_id TEXT NOT NULL REFERENCES stores(store_id),
+    actor_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+

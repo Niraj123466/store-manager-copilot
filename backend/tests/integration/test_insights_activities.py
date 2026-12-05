@@ -69,3 +69,62 @@ def test_unauthorized_store_rejected_by_read_repo() -> None:
     repo = ReadOnlyStoreRepository(conn)
     with pytest.raises(PermissionError):
         repo.get_products_with_inventory("STORE-999")
+
+
+def test_chat_stream_emits_chunks_and_done_payload() -> None:
+    coord, conn = _build_coordinator()
+    events = list(coord.handle_message_stream("sess-stream", "How did yesterday's sales compare with target?"))
+    chunk_events = [payload for name, payload in events if name == "chunk"]
+    done_events = [payload for name, payload in events if name == "done"]
+
+    assert len(chunk_events) > 1
+    assert len(done_events) == 1
+    done = done_events[0]
+    assert done["agent_used"] == "InsightsAgent"
+    assert done["pending_action"] is None
+    assert "".join(c["delta"] for c in chunk_events) == done["reply"]
+    turns = conn.execute(
+        "SELECT COUNT(*) FROM conversation_turns WHERE session_id = 'sess-stream'"
+    ).fetchone()[0]
+    assert turns == 2
+
+
+def test_llm_outage_falls_back_to_deterministic_summary_on_chat_and_stream() -> None:
+    from fastapi.testclient import TestClient
+
+    from api.main import create_app
+    from config import Settings
+
+    class _FailingLLM:
+        def generate_text(self, system_prompt: str, user_prompt: str) -> str:
+            raise RuntimeError("Simulated Gemini outage")
+
+        def generate_text_stream(self, system_prompt: str, user_prompt: str):
+            raise RuntimeError("Simulated Gemini stream timeout")
+            yield ""  # pragma: no cover
+
+    conn = get_connection(":memory:")
+    app = create_app(settings=Settings(), db_conn=conn, llm_client=_FailingLLM())
+    client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    r_chat = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"session_id": "s-llm-fail", "message": "How did yesterday's sales compare with target?"},
+    )
+    assert r_chat.status_code == 200
+    body = r_chat.json()
+    assert "Net Sales" in body["reply"]
+    assert body["insight_data"] is not None
+
+    r_stream = client.post(
+        "/api/chat/stream",
+        headers=headers,
+        json={"session_id": "s-llm-fail", "message": "How did yesterday's sales compare with target?"},
+    )
+    assert r_stream.status_code == 200
+    assert "event: chunk" in r_stream.text
+    assert "event: done" in r_stream.text
+    assert "Net Sales" in r_stream.text

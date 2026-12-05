@@ -131,3 +131,24 @@ def test_llm_client_fallback_without_api_key() -> None:
     assert not gemini.is_configured
     assert gemini.generate_text("sys", "deterministic summary") == "deterministic summary"
 
+
+def test_gemini_client_passes_system_instruction_separately() -> None:
+    captured: dict[str, object] = {}
+
+    class _Models:
+        def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            captured["model"] = model
+            captured["contents"] = contents
+            captured["config"] = config
+            return type("Resp", (), {"text": "ok"})()
+
+    class _FakeGenAIClient:
+        models = _Models()
+
+    gemini = GeminiLLMClient(api_key="")
+    gemini._client = _FakeGenAIClient()
+    out = gemini.generate_text("SYSTEM_RULES", "USER_METRICS")
+    assert out == "ok"
+    assert captured["contents"] == "USER_METRICS"
+    assert getattr(captured["config"], "system_instruction", None) == "SYSTEM_RULES"
+

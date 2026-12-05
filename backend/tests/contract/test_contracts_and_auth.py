@@ -46,6 +46,8 @@ def test_approve_reject_state_machine_and_404_409() -> None:
         record_lookup=lambda ref: created_records.get(ref),
     )
     client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
 
     # Health exposes trusted STORE-001 and reference_date
     h = client.get("/api/health")
@@ -80,4 +82,44 @@ def test_approve_reject_state_machine_and_404_409() -> None:
     assert client.post(f"/api/actions/{aid2}/reject").json()["status"] == PendingActionStatus.REJECTED.value
     assert client.post(f"/api/actions/{aid2}/reject").status_code == 200
     assert client.post(f"/api/actions/{aid2}/approve").status_code == 409
+
+
+def test_chat_request_strict_validation_audit_pagination_and_rate_limit() -> None:
+    conn = get_connection(":memory:")
+    app = create_app(settings=Settings(rate_limit_per_minute=5), db_conn=conn)
+    client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
+
+    # AUD-06: reject whitespace-only message and unexpected extra fields
+    assert client.post("/api/chat", json={"session_id": "s1", "message": "   "}).status_code == 422
+    assert (
+        client.post(
+            "/api/chat",
+            json={"session_id": "s1", "message": "hi", "store_id": "STORE-999"},
+        ).status_code
+        == 422
+    )
+
+    # AUD-05: remaining 3 requests succeed (5 total), 6th within 60s returns 429
+    for i in range(3):
+        r = client.post(
+            "/api/chat",
+            json={"session_id": f"rl-{i}", "message": "How did yesterday's sales compare with target?"},
+        )
+        assert r.status_code == 200
+    assert (
+        client.post(
+            "/api/chat",
+            json={"session_id": "rl-over", "message": "How did yesterday's sales compare with target?"},
+        ).status_code
+        == 429
+    )
+
+    # AUD-05: paginated /api/audit
+    page1 = client.get("/api/audit?limit=2&offset=0").json()
+    page2 = client.get("/api/audit?limit=2&offset=2").json()
+    assert len(page1) == 2
+    assert len(page2) == 1
+    assert page1[0]["event_id"] != page2[0]["event_id"]
 

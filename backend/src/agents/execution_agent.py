@@ -9,13 +9,13 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from agents.nl_action_parser import parse_execution_intent
 from models.contracts import (
     ActionDecisionResponse,
     ActionPreviewDTO,
-    ReplenishmentInput,
     ToolResult,
 )
-from models.domain import PendingActionStatus, QuantitySource
+from models.domain import PendingActionStatus
 from repositories.audit_and_actions import AuditRepository, PendingActionRepository
 
 ToolDispatcher = Callable[[str, dict[str, Any], str], ToolResult]
@@ -89,66 +89,30 @@ class ExecutionAgent:
     def handle_request(
         self, *, session_id: str, message: str, last_meta: dict[str, Any]
     ) -> dict[str, Any]:
-        """Basic natural-language extraction for execution requests; expanded across Batches 6-8."""
-        m = message.lower()
-        if "replenish" in m:
-            # Extract SKU if mentioned (defaulting only when unambiguous in message)
-            sku = next((tok.upper() for tok in message.replace(",", " ").split() if tok.upper().startswith("SKU-")), None)
-            if not sku:
-                return {
-                    "session_id": session_id,
-                    "reply": "Which product SKU should I create a replenishment task for?",
-                    "agent_used": "ExecutionAgent",
-                    "reference_date": self._ref_iso,
-                    "insight_data": None,
-                    "pending_action": None,
-                }
-            # Check CL-11 target_stock_level if quantity not explicitly provided
-            row = self._conn.execute(
-                "SELECT available_qty, target_stock_level FROM inventory_balances WHERE store_id = ? AND product_id = ?",
-                (self._store_id, sku),
-            ).fetchone()
-            if row is None:
-                return {
-                    "session_id": session_id,
-                    "reply": f"Product {sku} was not found in {self._store_id}.",
-                    "agent_used": "ExecutionAgent",
-                    "reference_date": self._ref_iso,
-                    "insight_data": None,
-                    "pending_action": None,
-                }
-            qty = None
-            qty_source = QuantitySource.MANAGER_PROVIDED
-            for tok in message.split():
-                if tok.isdigit() and int(tok) > 0:
-                    qty = int(tok)
-                    break
-            if qty is None:
-                target = row["target_stock_level"]
-                avail = row["available_qty"]
-                if target is not None and int(target) > int(avail):
-                    qty = int(target) - int(avail)
-                    qty_source = QuantitySource.TARGET_STOCK_CALCULATED
-                else:
-                    return {
-                        "session_id": session_id,
-                        "reply": f"Please specify a positive integer replenishment quantity for {sku} (no valid target_stock_level above available stock).",
-                        "agent_used": "ExecutionAgent",
-                        "reference_date": self._ref_iso,
-                        "insight_data": None,
-                        "pending_action": None,
-                    }
-            validated = ReplenishmentInput(
-                product_id=sku,
-                quantity=qty,
-                quantity_source=qty_source,
-                owner_staff_id="STF-001",
-            )
+        """Parse natural-language operational requests (Activities 11-30) into validated previews."""
+        parsed = parse_execution_intent(
+            conn=self._conn,
+            store_id=self._store_id,
+            ref_iso=self._ref_iso,
+            message=message,
+            last_meta=last_meta,
+        )
+        if isinstance(parsed, str):
+            return {
+                "session_id": session_id,
+                "reply": parsed,
+                "agent_used": "ExecutionAgent",
+                "reference_date": self._ref_iso,
+                "insight_data": None,
+                "pending_action": None,
+            }
+        if parsed is not None:
+            action_type, payload, summary = parsed
             return self.create_preview(
                 session_id=session_id,
-                action_type="create_replenishment_task",
-                payload=validated.model_dump(mode="json"),
-                preview_summary=f"Assign replenishment of {qty}x {sku} ({qty_source.value}) to STF-001",
+                action_type=action_type,
+                payload=payload,
+                preview_summary=summary,
             )
 
         return {
@@ -160,7 +124,11 @@ class ExecutionAgent:
             "pending_action": None,
         }
 
-    def approve_action(self, action_id: str) -> ActionDecisionResponse:
+    def approve_action(self, action_id: str, actor_id: str | None = None) -> ActionDecisionResponse:
+        if actor_id is not None:
+            existing = self._pending.get_action(action_id, self._store_id)
+            if existing is not None and existing.actor_id != actor_id:
+                raise HTTPException(status_code=403, detail=f"Action {action_id} belongs to another actor")
         claim_status, action = self._pending.claim_for_execution(action_id, self._store_id)
         if claim_status == "not_found" or action is None:
             raise HTTPException(status_code=404, detail=f"Action {action_id} not found")
@@ -226,7 +194,11 @@ class ExecutionAgent:
                 message=f"Execution failed safely: {exc}",
             )
 
-    def reject_action(self, action_id: str) -> ActionDecisionResponse:
+    def reject_action(self, action_id: str, actor_id: str | None = None) -> ActionDecisionResponse:
+        if actor_id is not None:
+            existing = self._pending.get_action(action_id, self._store_id)
+            if existing is not None and existing.actor_id != actor_id:
+                raise HTTPException(status_code=403, detail=f"Action {action_id} belongs to another actor")
         status_code, action = self._pending.reject_action(action_id, self._store_id)
         if status_code == "not_found" or action is None:
             raise HTTPException(status_code=404, detail=f"Action {action_id} not found")

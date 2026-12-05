@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -26,7 +27,9 @@ class Settings:
     reference_date: date = field(default_factory=lambda: date.fromisoformat(DEFAULT_REFERENCE_DATE))
     store_tz: str = DEFAULT_STORE_TZ
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    auth_secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    rate_limit_per_minute: int = 120
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -37,12 +40,14 @@ class Settings:
         ZoneInfo(tz_name)  # Validate IANA timezone
         db_path = Path(os.getenv("DB_PATH", "data/store_copilot.db"))
         api_key = os.getenv("GEMINI_API_KEY") or None
-        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        auth_secret = os.getenv("AUTH_SECRET") or secrets.token_urlsafe(32)
         return cls(
             db_path=db_path,
             reference_date=ref_date,
             store_tz=tz_name,
             gemini_api_key=api_key,
             gemini_model=model,
+            auth_secret=auth_secret,
         )
 

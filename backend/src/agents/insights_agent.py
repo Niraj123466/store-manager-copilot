@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from typing import Any
 
 from agents.llm_client import LLMClient
 from tools.insights_tools import InsightsToolkit
+
+logger = logging.getLogger(__name__)
 
 
 class InsightsAgent:
@@ -15,7 +19,7 @@ class InsightsAgent:
         self._toolkit = toolkit
         self._llm = llm
 
-    def handle(self, activity: str, params: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+    def _compute_insight(self, activity: str, params: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
         params = params or {}
         if activity == "ACT-01":
             data = self._toolkit.get_sales_vs_target()
@@ -64,10 +68,43 @@ class InsightsAgent:
             summary = f"Daily priorities ({data['reference_date']}): P1={data['p1_count']}, P2={data['p2_count']}, P3={data['p3_count']}."
         else:
             raise ValueError(f"Unsupported insight activity: {activity}")
+        return summary, data
 
-        reply = self._llm.generate_text(
-            "Explain the following verified store metrics clearly without changing any numbers.",
-            summary,
-        )
+    _SYSTEM_PROMPT = (
+        "Explain the following verified store metrics clearly without changing any numbers. "
+        "Use short Markdown bullet points (- item) on separate lines when listing multiple metrics."
+    )
+
+    def handle(self, activity: str, params: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+        summary, data = self._compute_insight(activity, params)
+        try:
+            reply = self._llm.generate_text(self._SYSTEM_PROMPT, summary)
+        except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
+            logger.warning("LLM generate_text failed (%s); falling back to deterministic summary", type(exc).__name__)
+            reply = summary
         return reply, data
+
+    def handle_stream(
+        self, activity: str, params: dict[str, Any] | None = None
+    ) -> tuple[Iterator[str], dict[str, Any]]:
+        summary, data = self._compute_insight(activity, params)
+
+        def _safe_stream() -> Iterator[str]:
+            emitted = False
+            try:
+                for chunk in self._llm.generate_text_stream(self._SYSTEM_PROMPT, summary):
+                    if chunk:
+                        emitted = True
+                        yield chunk
+            except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
+                logger.warning(
+                    "LLM generate_text_stream failed (%s); falling back to deterministic summary",
+                    type(exc).__name__,
+                )
+                yield summary if not emitted else f"\n\n{summary}"
+                return
+            if not emitted:
+                yield summary
+
+        return _safe_stream(), data
 

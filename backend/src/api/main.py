@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from typing import Any
+import threading
+import time
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from agents.coordinator import Coordinator
 from agents.execution_agent import ExecutionAgent, RecordLookup, ToolDispatcher
 from agents.insights_agent import InsightsAgent
 from agents.llm_client import DeterministicFallbackLLMClient, GeminiLLMClient, LLMClient
-from config import Settings
-from db.connection import get_connection
+from auth import AuthActor, create_access_token, verify_access_token
+from config import TRUSTED_ACTOR_ID, TRUSTED_STORE_ID, Settings
+from db.connection import ensure_thread_safe_connection, get_connection
 from db.seed import seed_database
 from models.contracts import (
     ActionDecisionResponse,
@@ -28,6 +37,45 @@ from repositories.read_repos import ReadOnlyStoreRepository
 from repositories.write_repos import WriteStoreRepository
 from tools.execution_tools import ExecutionToolkit
 from tools.insights_tools import InsightsToolkit
+
+
+class LoginRequest(BaseModel):
+    actor_id: str = TRUSTED_ACTOR_ID
+    store_id: str = TRUSTED_STORE_ID
+
+
+def get_current_actor(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> AuthActor:
+    """Validate Bearer token from Authorization header and enforce store scope."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    token = authorization[7:].strip()
+    actor = verify_access_token(token, request.app.state.auth_secret)
+    if actor.store_id != request.app.state.store_id:
+        raise HTTPException(status_code=403, detail="Actor is not authorized for this store")
+    return actor
+
+
+ActorDep = Annotated[AuthActor, Depends(get_current_actor)]
+
+
+def enforce_rate_limit(request: Request, actor: ActorDep) -> AuthActor:
+    """Per-actor sliding-window rate limiter (AUD-05)."""
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with request.app.state.rate_lock:
+        bucket = request.app.state.rate_buckets[actor.actor_id]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= request.app.state.rate_limit_per_minute:
+            raise HTTPException(status_code=429, detail="Rate limit exceeded; please retry shortly.")
+        bucket.append(now)
+    return actor
+
+
+RateLimitedActorDep = Annotated[AuthActor, Depends(enforce_rate_limit)]
 
 
 def _default_lookup(conn: sqlite3.Connection, store_id: str) -> RecordLookup:
@@ -59,7 +107,8 @@ def create_app(
     record_lookup: RecordLookup | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
-    conn = db_conn or get_connection(cfg.db_path)
+    owns_conn = db_conn is None
+    conn = ensure_thread_safe_connection(db_conn) if db_conn is not None else get_connection(cfg.db_path)
     seed_database(conn, reference_date=cfg.reference_date)
 
     llm = llm_client or (
@@ -101,7 +150,22 @@ def create_app(
         execution_agent=execution_agent,
     )
 
-    app = FastAPI(title="Store Manager Copilot API", version="0.1.0")
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owns_conn:
+                conn.close()
+
+    app = FastAPI(title="Store Manager Copilot API", version="0.1.0", lifespan=_lifespan)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    def _sqlite_operational_error_handler(_request: Request, _exc: sqlite3.OperationalError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database temporarily busy; please retry."},
+        )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -109,6 +173,11 @@ def create_app(
         allow_headers=["*"],
     )
     app.state.execution_agent = execution_agent
+    app.state.auth_secret = cfg.auth_secret
+    app.state.store_id = cfg.store_id
+    app.state.rate_lock = threading.Lock()
+    app.state.rate_buckets = defaultdict(deque)
+    app.state.rate_limit_per_minute = cfg.rate_limit_per_minute
 
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -118,29 +187,62 @@ def create_app(
             reference_date=cfg.reference_date.isoformat(),
         )
 
+    @app.post("/api/auth/login")
+    def login(req: LoginRequest) -> dict[str, Any]:
+        if req.actor_id != cfg.actor_id or req.store_id != cfg.store_id:
+            raise HTTPException(status_code=403, detail="Unauthorized actor or store for this local instance")
+        token = create_access_token(
+            actor_id=cfg.actor_id,
+            store_id=cfg.store_id,
+            secret=cfg.auth_secret,
+        )
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "actor_id": cfg.actor_id,
+            "store_id": cfg.store_id,
+            "expires_in": 3600,
+        }
+
     @app.post("/api/chat", response_model=ChatResponse)
-    def chat(req: ChatRequest) -> ChatResponse:
-        result = coordinator.handle_message(req.session_id, req.message)
+    def chat(req: ChatRequest, actor: RateLimitedActorDep) -> ChatResponse:
+        result = coordinator.handle_message(req.session_id, req.message, actor_id=actor.actor_id)
         return ChatResponse(**result)
 
+    @app.post("/api/chat/stream")
+    def chat_stream(req: ChatRequest, actor: RateLimitedActorDep) -> StreamingResponse:
+        coordinator.ensure_session_owner(req.session_id, actor_id=actor.actor_id)
+
+        def _events() -> Iterator[str]:
+            for event_name, payload in coordinator.handle_message_stream(
+                req.session_id, req.message, actor_id=actor.actor_id
+            ):
+                yield f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
+
+        return StreamingResponse(_events(), media_type="text/event-stream")
+
     @app.post("/api/actions/{action_id}/approve", response_model=ActionDecisionResponse)
-    def approve_action(action_id: str) -> ActionDecisionResponse:
-        return execution_agent.approve_action(action_id)
+    def approve_action(action_id: str, actor: RateLimitedActorDep) -> ActionDecisionResponse:
+        return execution_agent.approve_action(action_id, actor_id=actor.actor_id)
 
     @app.post("/api/actions/{action_id}/reject", response_model=ActionDecisionResponse)
-    def reject_action(action_id: str) -> ActionDecisionResponse:
-        return execution_agent.reject_action(action_id)
+    def reject_action(action_id: str, actor: RateLimitedActorDep) -> ActionDecisionResponse:
+        return execution_agent.reject_action(action_id, actor_id=actor.actor_id)
 
     @app.get("/api/records/{ref_id}")
-    def get_record(ref_id: str) -> dict[str, Any]:
+    def get_record(ref_id: str, actor: ActorDep) -> dict[str, Any]:
         found = lookup(ref_id)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"Record {ref_id} not found in {cfg.store_id}")
+            raise HTTPException(status_code=404, detail=f"Record {ref_id} not found in {actor.store_id}")
         return found
 
     @app.get("/api/audit", response_model=list[AuditLogEntry])
-    def get_audit() -> list[AuditLogEntry]:
-        return audit_repo.list_events(cfg.store_id)
+    def get_audit(
+        actor: ActorDep,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[AuditLogEntry]:
+        return audit_repo.list_events(actor.store_id, limit=limit, offset=offset)
 
     return app
 

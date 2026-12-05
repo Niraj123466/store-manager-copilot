@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from models.domain import PendingActionStatus, QuantitySource, Severity
 
@@ -16,8 +16,17 @@ class HealthResponse(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     session_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("message")
+    @classmethod
+    def _reject_blank_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank or whitespace-only")
+        return value
 
 
 class ActionPreviewDTO(BaseModel):
@@ -59,7 +68,7 @@ class ToolResult(BaseModel):
 
 class ReplenishmentInput(BaseModel):
     product_id: str = Field(min_length=1)
-    quantity: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=100_000)
     quantity_source: QuantitySource
     owner_staff_id: str = Field(min_length=1)
     due_date: str | None = None
@@ -68,7 +77,7 @@ class ReplenishmentInput(BaseModel):
 
 class PurchaseRequisitionInput(BaseModel):
     product_id: str = Field(min_length=1)
-    quantity: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=100_000)
     reason: str = Field(min_length=3)
 
 
@@ -76,7 +85,7 @@ class StockTransferInput(BaseModel):
     source_location_id: str = Field(min_length=1)
     destination_location_id: str = Field(min_length=1)
     product_id: str = Field(min_length=1)
-    quantity: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=100_000)
     reason: str = Field(default="Store replenishment transfer", min_length=3)
 
 
@@ -89,14 +98,14 @@ class StockCountInput(BaseModel):
 
 class StockInvestigationInput(BaseModel):
     product_id: str = Field(min_length=1)
-    physical_count: int = Field(ge=0)
-    system_count: int = Field(ge=0)
+    physical_count: int = Field(ge=0, le=100_000)
+    system_count: int = Field(ge=0, le=100_000)
     notes: str = Field(min_length=3)
 
 
 class DisposalRequestInput(BaseModel):
     product_id: str = Field(min_length=1)
-    quantity: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=100_000)
     reason: str = Field(min_length=3)
 
 
@@ -109,8 +118,8 @@ class MerchandisingTaskInput(BaseModel):
 
 class PriceCorrectionInput(BaseModel):
     product_id: str = Field(min_length=1)
-    current_label_price: float = Field(ge=0)
-    expected_price: float = Field(ge=0)
+    current_label_price: float = Field(ge=0, le=100_000.0)
+    expected_price: float = Field(ge=0, le=100_000.0)
     reason: str = Field(default="Incorrect shelf price label", min_length=3)
 
 
@@ -130,8 +139,8 @@ class SupplierFollowupInput(BaseModel):
 class GoodsReceiptDiscrepancyInput(BaseModel):
     delivery_id: str = Field(min_length=1)
     product_id: str = Field(min_length=1)
-    expected_qty: int = Field(ge=0)
-    received_qty: int = Field(ge=0)
+    expected_qty: int = Field(ge=0, le=100_000)
+    received_qty: int = Field(ge=0, le=100_000)
     issue_type: str = Field(min_length=2)
     manager_notes: str = Field(min_length=2)
 
@@ -145,7 +154,7 @@ class CustomerComplaintInput(BaseModel):
 class RefundApprovalInput(BaseModel):
     transaction_id: str = Field(min_length=1)
     product_id: str = Field(min_length=1)
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=100_000.0)
     reason: str = Field(min_length=3)
 
 

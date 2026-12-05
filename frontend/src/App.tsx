@@ -4,7 +4,7 @@ import {
   approveAction,
   fetchHealth,
   rejectAction,
-  sendChatMessage,
+  sendChatMessageStream,
 } from "./api/client";
 import { ActionPreviewCard } from "./components/ActionPreviewCard";
 import { ChatThread, type ChatTurn } from "./components/ChatThread";
@@ -34,25 +34,37 @@ export default function App() {
     if (!trimmed || busy) return;
     setInput("");
     setBusy(true);
-    setTurns((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", content: trimmed }]);
+    const assistantId = `a-${Date.now()}`;
+    setTurns((prev) => [
+      ...prev,
+      { id: `u-${Date.now()}`, role: "user", content: trimmed },
+      { id: assistantId, role: "assistant", content: "" },
+    ]);
     try {
-      const resp = await sendChatMessage(sessionId, trimmed);
+      const resp = await sendChatMessageStream(sessionId, trimmed, (delta) => {
+        setTurns((prev) =>
+          prev.map((t) => (t.id === assistantId ? { ...t, content: t.content + delta } : t)),
+        );
+      });
       setReferenceDate(resp.reference_date);
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: resp.reply,
-          agentUsed: resp.agent_used,
-          pendingAction: resp.pending_action,
-        },
-      ]);
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === assistantId
+            ? {
+                ...t,
+                content: resp.reply || t.content,
+                agentUsed: resp.agent_used,
+                pendingAction: resp.pending_action,
+              }
+            : t,
+        ),
+      );
     } catch (err) {
-      setTurns((prev) => [
-        ...prev,
-        { id: `e-${Date.now()}`, role: "assistant", content: `Error: ${(err as Error).message}` },
-      ]);
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === assistantId ? { ...t, content: `Error: ${(err as Error).message}` } : t,
+        ),
+      );
     } finally {
       setBusy(false);
     }

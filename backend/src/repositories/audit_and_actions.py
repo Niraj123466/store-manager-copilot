@@ -76,31 +76,31 @@ class AuditRepository:
             outcome=outcome,
             reference_id=reference_id,
         )
-        self._conn.execute(
-            """INSERT INTO audit_logs
-               (event_id, timestamp, store_id, actor_id, action_id, event_type, operation,
-                inputs_json, outcome, reference_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                entry.event_id,
-                entry.timestamp,
-                entry.store_id,
-                entry.actor_id,
-                entry.action_id,
-                entry.event_type,
-                entry.operation,
-                entry.inputs_json,
-                entry.outcome,
-                entry.reference_id,
-            ),
-        )
-        self._conn.commit()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """INSERT INTO audit_logs
+                   (event_id, timestamp, store_id, actor_id, action_id, event_type, operation,
+                    inputs_json, outcome, reference_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    entry.event_id,
+                    entry.timestamp,
+                    entry.store_id,
+                    entry.actor_id,
+                    entry.action_id,
+                    entry.event_type,
+                    entry.operation,
+                    entry.inputs_json,
+                    entry.outcome,
+                    entry.reference_id,
+                ),
+            )
         return entry
 
-    def list_events(self, store_id: str) -> list[AuditLogEntry]:
+    def list_events(self, store_id: str, limit: int = 100, offset: int = 0) -> list[AuditLogEntry]:
         rows = self._conn.execute(
-            "SELECT * FROM audit_logs WHERE store_id = ? ORDER BY rowid ASC",
-            (store_id,),
+            "SELECT * FROM audit_logs WHERE store_id = ? ORDER BY rowid ASC LIMIT ? OFFSET ?",
+            (store_id, limit, offset),
         ).fetchall()
         return [
             AuditLogEntry(
@@ -138,14 +138,14 @@ class PendingActionRepository:
         now = _utc_now_iso()
         aid = action_id or f"ACT-{uuid.uuid4().hex[:12].upper()}"
         payload_json = json.dumps(payload, sort_keys=True)
-        self._conn.execute(
-            """INSERT INTO pending_actions
-               (action_id, store_id, actor_id, action_type, validated_payload_json,
-                preview_summary, status, reference_id, outcome_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?)""",
-            (aid, store_id, actor_id, action_type, payload_json, preview_summary, now, now),
-        )
-        self._conn.commit()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """INSERT INTO pending_actions
+                   (action_id, store_id, actor_id, action_type, validated_payload_json,
+                    preview_summary, status, reference_id, outcome_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?)""",
+                (aid, store_id, actor_id, action_type, payload_json, preview_summary, now, now),
+            )
         row = self._conn.execute(
             "SELECT * FROM pending_actions WHERE action_id = ?", (aid,)
         ).fetchone()
@@ -186,29 +186,31 @@ class PendingActionRepository:
     ) -> PendingAction:
         now = _utc_now_iso()
         outcome_json = json.dumps(outcome, sort_keys=True)
-        self._conn.execute(
-            """UPDATE pending_actions
-               SET status = 'executed', reference_id = ?, outcome_json = ?, updated_at = ?
-               WHERE action_id = ? AND store_id = ? AND status = 'approved'""",
-            (reference_id, outcome_json, now, action_id, store_id),
-        )
-        self._conn.commit()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """UPDATE pending_actions
+                   SET status = 'executed', reference_id = ?, outcome_json = ?, updated_at = ?
+                   WHERE action_id = ? AND store_id = ? AND status = 'approved'""",
+                (reference_id, outcome_json, now, action_id, store_id),
+            )
         action = self.get_action(action_id, store_id)
-        assert action is not None
+        if action is None:
+            raise RuntimeError(f"PendingAction {action_id} disappeared after mark_executed")
         return action
 
     def mark_failed(self, action_id: str, store_id: str, outcome: dict[str, Any]) -> PendingAction:
         now = _utc_now_iso()
         outcome_json = json.dumps(outcome, sort_keys=True)
-        self._conn.execute(
-            """UPDATE pending_actions
-               SET status = 'failed', outcome_json = ?, updated_at = ?
-               WHERE action_id = ? AND store_id = ? AND status = 'approved'""",
-            (outcome_json, now, action_id, store_id),
-        )
-        self._conn.commit()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """UPDATE pending_actions
+                   SET status = 'failed', outcome_json = ?, updated_at = ?
+                   WHERE action_id = ? AND store_id = ? AND status = 'approved'""",
+                (outcome_json, now, action_id, store_id),
+            )
         action = self.get_action(action_id, store_id)
-        assert action is not None
+        if action is None:
+            raise RuntimeError(f"PendingAction {action_id} disappeared after mark_failed")
         return action
 
     def reject_action(self, action_id: str, store_id: str) -> tuple[str, PendingAction | None]:

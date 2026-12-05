@@ -12,7 +12,10 @@ from db.connection import get_connection
 def _client():
     conn = get_connection(":memory:")
     app = create_app(settings=Settings(), db_conn=conn)
-    return TestClient(app), app.state.execution_agent, conn
+    client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
+    return client, app.state.execution_agent, conn
 
 
 def test_act_28_area_manager_summary_mock() -> None:

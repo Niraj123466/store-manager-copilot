@@ -18,6 +18,8 @@ def test_fail_closed_tool_error_and_audit_log() -> None:
 
     app = create_app(settings=Settings(), db_conn=conn, tool_dispatcher=failing_dispatch)
     client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
 
     chat = client.post("/api/chat", json={"session_id": "s1", "message": "Replenish SKU-001"}).json()
     aid = chat["pending_action"]["action_id"]
@@ -51,6 +53,8 @@ def test_post_write_retrieval_and_404() -> None:
         record_lookup=lambda ref: store.get(ref),
     )
     client = TestClient(app)
+    tok = client.post("/api/auth/login", json={}).json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {tok}"
 
     chat = client.post("/api/chat", json={"session_id": "s2", "message": "Replenish SKU-001"}).json()
     aid = chat["pending_action"]["action_id"]
