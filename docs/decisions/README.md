@@ -68,3 +68,25 @@
 - **PLAN-02:** `create_roster_change_request` (`FR-024`) persists an operational request with status `Pending Approval` without directly mutating `shift_assignments`.
 - **Status:** APPROVED
 
+---
+
+## DEC-06: Local Bearer Token Authentication & Session/Action Ownership
+
+- **Date:** 2026-12-05
+- **Context & Requirements:** Unauthenticated API access allowed cross-session `session_id` hijacking and unauthorized `/approve`, `/reject`, `/records`, and `/audit` calls (`AUD-02`).
+- **Alternatives Considered:** (A) Standard-library HMAC-SHA256 signed bearer tokens (`backend/src/auth.py`) with `POST /api/auth/login` + `session_owners` + `actor_id` checks; (B) `HttpOnly` session cookies + CSRF tokens; (C) Static `X-API-Key`.
+- **Selected Approach & Rationale:** Option A (`AuthActor` via `Depends(get_current_actor)`), binding `session_owners` and `pending_actions` to `(store_id, actor_id)` with zero extra third-party dependencies.
+- **Verification:** `backend/tests/integration/test_auth_and_ownership.py`.
+- **Status:** APPROVED & IMPLEMENTED
+
+---
+
+## DEC-07: Thread-Safe SQLite Synchronization & Lock Handling
+
+- **Date:** 2026-12-05
+- **Context & Requirements:** Sharing a raw `sqlite3.Connection` across FastAPI AnyIO worker threads caused `OperationalError` 500s and interleaved cursor reads under concurrent requests (`AUD-01`).
+- **Alternatives Considered:** (A) `LockedConnection` + `LockedCursor` (`threading.RLock`) with `PRAGMA busy_timeout = 5000`, `immediate_transaction()` on all writes, `lifespan` connection close, and `503` handler on `sqlite3.OperationalError`; (B) Refactoring all repositories/agents for per-request connections (breaks `:memory:` test fixtures).
+- **Selected Approach & Rationale:** Option A preserves existing `:memory:` test injection and `PLAN-01` semantics while eliminating intra-process SQLite thread races.
+- **Verification:** `backend/tests/integration/test_sqlite_concurrency.py` (including 20-way concurrent `/approve` race).
+- **Status:** APPROVED & IMPLEMENTED
+

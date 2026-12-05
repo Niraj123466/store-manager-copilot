@@ -19,17 +19,17 @@ flowchart LR
     Tools --> DB
 ```
 
-- **Backend (`backend/`)**: Python 3.12, FastAPI, Pydantic v2, SQLite (`backend/src/db/schema.sql`), `google-genai` (`GeminiLLMClient` with `DeterministicFallbackLLMClient` when `GEMINI_API_KEY` is unset).
-- **Frontend (`frontend/`)**: React 18, Vite, TypeScript (`frontend/src/App.tsx`).
+- **Backend (`backend/`)**: Python 3.12, FastAPI, Pydantic v2, SQLite (`backend/src/db/schema.sql` via `LockedConnection`/`LockedCursor` with `RLock` synchronization and `5000ms` busy timeout), `google-genai` (`GeminiLLMClient` with `system_instruction` separation and `DeterministicFallbackLLMClient` fallback on missing key or LLM outage), and HMAC-SHA256 bearer-token auth (`backend/src/auth.py`).
+- **Frontend (`frontend/`)**: React 18, Vite, TypeScript (`frontend/src/App.tsx`, `frontend/src/api/client.ts` with automatic `/api/auth/login` token bootstrap).
 - **Agents & Tools (`backend/src/agents/`, `backend/src/tools/`)**:
-  - `Coordinator`: Routes between `InsightsAgent` and `ExecutionAgent` and preserves `conversation_turns` for follow-up queries.
-  - `InsightsAgent`: Read-only deterministic KPIs and operational insights (`ACT-01`–`ACT-10`).
-  - `ExecutionAgent`: Preview-first, approval-gated operational writes (`ACT-11`–`ACT-30`) with `BEGIN IMMEDIATE` atomic claim, idempotent terminal states, and append-only `audit_logs`.
+  - `Coordinator`: Enforces `session_owners` binding, routes between `InsightsAgent` and `ExecutionAgent`, and preserves `conversation_turns` for follow-up queries.
+  - `InsightsAgent`: Read-only deterministic KPIs and operational insights (`ACT-01`–`ACT-10`) with deterministic summary fallback if the LLM fails or times out.
+  - `ExecutionAgent`: Preview-first, approval-gated operational writes (`ACT-11`–`ACT-30`) with `BEGIN IMMEDIATE` atomic claim, actor ownership checks, idempotent terminal states, and append-only `audit_logs`.
 
 ## Setup
 
 ### 1. Environment Variables
-Copy `.env.example` to `.env` if needed. No API key is required for local deterministic/offline mode (`GEMINI_API_KEY` is optional).
+Copy `.env.example` to `.env` if needed. No API key is required for local deterministic/offline mode (`GEMINI_API_KEY` and `AUTH_SECRET` are optional; a per-process random `AUTH_SECRET` is generated if unset). Per-actor rate limiting defaults to `120` requests/minute on chat/action routes (`429`), and SQLite lock contention returns `503`.
 
 ### 2. Backend (`uv`)
 ```bash

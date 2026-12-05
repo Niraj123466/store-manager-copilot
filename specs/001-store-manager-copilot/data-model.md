@@ -102,7 +102,7 @@ Covers downstream-approval requests (`CL-12`: Activities 12, 13, 16, 18, 19, 23,
 - `OperationalRequest.payload_json` (TEXT NOT NULL)
 - `OperationalRequest.status` (TEXT NOT NULL, ENUM `('Pending Approval')` at creation — `Requested` and `Pending Approval` in `CL-12` are equivalent labels, with `Pending Approval` standardized as the canonical persisted initial state; no automatic transition to downstream `Approved`/`Executed` in copilot v1)
 
-### 8. `PendingAction` (`pending_actions`), `MockNotification` (`mock_notifications`), `AuditLogEntry` (`audit_logs`), `ConversationTurn` (`conversation_turns`)
+### 8. `PendingAction` (`pending_actions`), `MockNotification` (`mock_notifications`), `AuditLogEntry` (`audit_logs`), `ConversationTurn` (`conversation_turns`), `SessionOwner` (`session_owners`)
 - `PendingAction.action_id` (TEXT PK — mandatory unique idempotency key per `CL-07`)
 - `PendingAction.store_id` (TEXT NOT NULL)
 - `PendingAction.actor_id` (TEXT NOT NULL, `MGR-001`)
@@ -116,4 +116,5 @@ Covers downstream-approval requests (`CL-12`: Activities 12, 13, 16, 18, 19, 23,
 - `MockNotification.notification_id` (TEXT PK) — covers Activities 20, 28, 30.
 - `AuditLogEntry.event_id` (TEXT PK), `timestamp`, `store_id`, `actor_id`, `action_id`, `event_type`, `operation`, `inputs_json`, `outcome`, `reference_id` (append-only; zero secrets).
 - `ConversationTurn.turn_id` (INTEGER PK AUTOINCREMENT), `session_id`, `role`, `content`, `metadata_json`, `created_at`.
+- `SessionOwner.session_id` (TEXT PK), `store_id` (TEXT FK -> `stores.store_id`, NOT NULL), `actor_id` (TEXT NOT NULL), `created_at` (TEXT NOT NULL) — binds each chat session to its creating `(store_id, actor_id)` to prevent cross-actor/cross-store session hijacking.
 

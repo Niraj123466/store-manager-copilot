@@ -61,31 +61,32 @@ specs/001-store-manager-copilot/
 backend/
 ├── pyproject.toml
 ├── src/
-│   ├── config.py                # Env settings (GEMINI_API_KEY, DB_PATH, REFERENCE_DATE, STORE_TZ)
+│   ├── config.py                # Env settings (GEMINI_API_KEY, AUTH_SECRET, DB_PATH, REFERENCE_DATE, STORE_TZ, rate limit)
+│   ├── auth.py                  # HMAC-SHA256 bearer token issuance & verification (AuthActor)
 │   ├── db/
-│   │   ├── connection.py        # SQLite connection, WAL, FK pragma, transaction helper
-│   │   ├── schema.sql           # DDL for all entities, audit_logs, pending_actions
+│   │   ├── connection.py        # Thread-safe LockedConnection/LockedCursor, WAL, busy_timeout, FK pragma, BEGIN IMMEDIATE
+│   │   ├── schema.sql           # DDL for all entities, audit_logs, pending_actions, session_owners
 │   │   └── seed.py              # Deterministic fictional dataset (>=14d POS, 15-30 SKUs, 5-10 staff)
 │   ├── models/
 │   │   ├── domain.py            # Pydantic v2 domain models & enums
-│   │   └── contracts.py         # Tool input/output & API request/response schemas
+│   │   └── contracts.py         # Tool input/output & strict API request/response schemas
 │   ├── repositories/            # Store-scoped SQLite data access (POS, Inventory/ERP, HR, Tasks, Messaging, Audit)
 │   ├── calculators/             # Pure deterministic functions (sales, trends, rankings, basket, stock, deliveries, returns, staffing, priority)
 │   ├── tools/
 │   │   ├── insights_tools.py    # Strictly read-only tool wrappers for Insights Agent
 │   │   └── execution_tools.py   # Validated write tool wrappers + post-write retrieval verification
 │   ├── agents/
-│   │   ├── llm_client.py        # Gemini API adapter + deterministic mock/test router
-│   │   ├── coordinator.py       # Intent routing, compound query merging, conversation context
-│   │   ├── insights_agent.py    # Read-only insights orchestration + explanation formatting
-│   │   └── execution_agent.py   # Missing-input collection, validation, preview, approval/idempotency dispatch
+│   │   ├── llm_client.py        # Gemini API adapter (system_instruction) + deterministic mock/test router
+│   │   ├── nl_action_parser.py  # Deterministic NL intent, quantity, location & entity validation (ACT-11..30)
+│   │   ├── coordinator.py       # Session-owner enforcement, intent routing, conversation context
+│   │   ├── insights_agent.py    # Read-only insights orchestration + LLM outage fallback
+│   │   └── execution_agent.py   # Preview, actor-bound approval/rejection, idempotency dispatch
 │   └── api/
-│       └── main.py              # FastAPI app, REST endpoints, CORS, lifecycle
+│       └── main.py              # FastAPI app, auth/rate-limit deps, REST/SSE endpoints, lifespan, 503 lock handler
 └── tests/
-    ├── unit/                    # Calculators, validators, date anchor, idempotency
-    ├── contract/                # Pydantic tool schema & store-boundary rejection tests
-    ├── integration/             # End-to-end 30-activity API + DB persistence + failure/retry tests
-    └── e2e/                     # Playwright UI tests
+    ├── unit/                    # Calculators, validators, date anchor, idempotency, LLM client
+    ├── contract/                # Pydantic tool schema, ChatRequest strictness, pagination & rate-limit tests
+    └── integration/             # 30-activity API + DB persistence, auth/ownership, concurrency & failure/retry tests
 
 frontend/
 ├── package.json
