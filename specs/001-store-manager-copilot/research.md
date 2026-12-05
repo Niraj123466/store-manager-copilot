@@ -1,7 +1,7 @@
 # Research & Technology Decisions: Store Manager Copilot
 
 **Feature**: `001-store-manager-copilot` | **Date**: 2026-12-04  
-**Status**: Approved in Phase 4 (`DEC-01`–`DEC-05`)
+**Status**: Approved (`DEC-01`–`DEC-07`, `PLAN-01`–`PLAN-02`)
 
 ## `DEC-01`: Backend Language & API Framework
 - **Decision**: Python 3.11+ with FastAPI and Pydantic v2.
@@ -27,4 +27,22 @@
 - **Decision**: `pytest` (unit, contract, integration across all 30 activities and edge cases) + `Playwright` (browser E2E for insight-to-action-to-retrieval flows).
 - **Rationale**: Matches FastAPI/Python backend and React frontend, providing fast deterministic backend verification and real browser UI verification.
 - **Alternatives Considered**: `pytest` alone (would leave `FR-039` UI controls untested in a real browser).
+
+## `DEC-06`: Local Bearer Token Authentication & Session/Action Ownership
+- **Decision**: Standard-library HMAC-SHA256 signed bearer tokens (`backend/src/auth.py`) issued via `POST /api/auth/login` (`MGR-001` / `STORE-001`), with `session_owners` and `pending_actions.actor_id` ownership checks (`401`/`403`) and `auth_rejected` audit logging.
+- **Rationale**: Prevents unauthenticated API access and cross-session/cross-actor hijacking without adding third-party JWT dependencies or a login screen.
+- **Alternatives Considered**: `HttpOnly` session cookies + CSRF tokens; static `X-API-Key`.
+
+## `DEC-07`: Single-Process Thread-Safe SQLite Synchronization & Lock Handling
+- **Decision**: `LockedConnection` + `LockedCursor` (`threading.RLock`) in `backend/src/db/connection.py` synchronizing access to the shared SQLite connection within the single application process, combined with `PRAGMA busy_timeout = 5000`, `immediate_transaction()` on writes, FastAPI `lifespan` connection close, and an HTTP `503` handler on `sqlite3.OperationalError`.
+- **Rationale**: Improves single-process SQLite concurrency handling by synchronizing shared-connection access across FastAPI worker threads. The implementation prevents handled SQLite operational errors from surfacing as unhandled HTTP 500 responses and returns HTTP 503 when the database cannot complete an operation. `busy_timeout` improves resilience to external database locks. Multi-process or horizontally scaled SQLite deployments remain unsupported by this design; PostgreSQL is deferred.
+- **Alternatives Considered**: Per-request connection factories across all repositories/agents.
+
+## `PLAN-01`: Interrupted Approval Recovery
+- **Decision**: If execution is interrupted after `pending -> approved` claim and remains `approved`, repeat `/approve` returns `409 Conflict` rather than auto-re-executing.
+- **Rationale**: Prevents duplicate writes; managers submit a new `action_id` if retry is needed.
+
+## `PLAN-02`: Roster Change Request Semantics (`FR-024`)
+- **Decision**: `create_roster_change_request` persists an operational request in `Pending Approval` status without directly mutating `shift_assignments`.
+- **Rationale**: Matches submission-only semantics (`CL-12`).
 

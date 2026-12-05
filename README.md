@@ -90,4 +90,5 @@ npm run test:e2e
   - Local simulation only (SQLite, single store `STORE-001`, mock notifications/POS/ERP/HR; no live external integrations).
   - Single-manager (`MGR-001`) local bearer-token session (`POST /api/auth/login`, optional `AUTH_SECRET`) without multi-user/multi-store RBAC.
   - Natural-language routing (`_detect_insight_activity` in `coordinator.py`) and action parsing (`nl_action_parser.py`) use 100% deterministic Python rules/regexes so all 30 activities work offline; Gemini is used only in `InsightsAgent` to phrase explanations of already-computed numbers.
+- Single-intent routing per turn (multi-turn follow-ups are supported via `conversation_turns`, while single-turn compound-query splitting/merging is unsupported in v1).
 

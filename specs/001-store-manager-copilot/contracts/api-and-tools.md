@@ -43,34 +43,34 @@ Every execution tool receives trusted server-injected `store_id == 'STORE-001'` 
 
 | Activity | `FR` | Tool Name | Persistence Operation | Automated Test Target |
 | :--- | :--- | :--- | :--- | :--- |
-| 01 | `FR-001` | `get_sales_vs_target` | Read `pos_transactions`, `daily_sales_targets` | `test_insights_activities.py::test_act_01` |
-| 02 | `FR-002` | `get_sales_trend_7d` | Read `pos_transactions` | `test_insights_activities.py::test_act_02` |
-| 03 | `FR-003` | `get_product_category_rankings` | Read `pos_transactions`, `products` | `test_insights_activities.py::test_act_03` |
-| 04 | `FR-004` | `get_pos_basket_metrics` | Read `pos_transactions` | `test_insights_activities.py::test_act_04` |
-| 05 | `FR-005` | `get_low_stock_products` | Read `inventory_balances`, `products` | `test_insights_activities.py::test_act_05` |
-| 06 | `FR-006` | `get_overstocked_and_slow_moving` | Read `inventory_balances`, `pos_transactions` | `test_insights_activities.py::test_act_06` |
-| 07 | `FR-007` | `get_delivery_risks` | Read `expected_deliveries` | `test_insights_activities.py::test_act_07` |
-| 08 | `FR-008` | `get_high_return_products` | Read `pos_transactions`, `products` | `test_insights_activities.py::test_act_08` |
-| 09 | `FR-009` | `get_understaffed_shifts` | Read `shift_schedules`, `shift_assignments` | `test_insights_activities.py::test_act_09` |
-| 10 | `FR-010` | `get_daily_priorities` | Read tasks, deliveries, inventory, shifts | `test_insights_activities.py::test_act_10` |
-| 11 | `FR-011` | `create_replenishment_task` | Insert `tasks_and_tickets` (`replenishment`) | `test_execution_inventory.py::test_act_11` |
-| 12 | `FR-012` | `create_purchase_requisition` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_12` |
-| 13 | `FR-013` | `create_stock_transfer_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_13_*` & `test_chat_execution_routing.py` |
-| 14 | `FR-014` | `create_stock_count_task` | Insert `tasks_and_tickets` (`stock_count`) | `test_execution_inventory.py::test_act_14` |
-| 15 | `FR-015` | `create_stock_investigation` | Insert `tasks_and_tickets` (`stock_investigation`) | `test_execution_inventory.py::test_act_15` |
-| 16 | `FR-016` | `create_disposal_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_16` |
-| 17 | `FR-017` | `create_merchandising_task` | Insert `tasks_and_tickets` (`merchandising`) | `test_execution_inventory.py::test_act_17` |
-| 18 | `FR-018` | `create_price_correction_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_18` |
-| 19 | `FR-019` | `create_promotion_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_ops.py::test_act_19` |
-| 20 | `FR-020` | `send_supplier_followup` | Insert `mock_notifications` | `test_execution_ops.py::test_act_20` |
-| 21 | `FR-021` | `record_goods_receipt_discrepancy` | Atomic insert `goods_receipt_discrepancies` + update `expected_deliveries` | `test_execution_inventory.py::test_act_21` |
-| 22 | `FR-022` | `create_customer_complaint` | Insert `tasks_and_tickets` (`customer_complaint`) | `test_execution_ops.py::test_act_22` |
-| 23 | `FR-023` | `create_refund_approval_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_ops.py::test_act_23` |
-| 24 | `FR-024` | `create_roster_change_request` | Insert `operational_requests` (`Pending Approval`, `PLAN-02`) | `test_execution_ops.py::test_act_24` |
-| 25 | `FR-025` | `assign_shift_checklist` | Insert `tasks_and_tickets` (`checklist`) | `test_execution_ops.py::test_act_25` |
-| 26 | `FR-026` | `create_maintenance_ticket` | Insert `tasks_and_tickets` (`maintenance`) | `test_execution_ops.py::test_act_26` |
-| 27 | `FR-027` | `log_safety_incident` | Insert `tasks_and_tickets` (`safety_incident`) | `test_execution_ops.py::test_act_27` |
-| 28 | `FR-028` | `send_area_manager_summary` | Insert `mock_notifications` | `test_execution_lifecycle.py::test_act_28` |
-| 29 | `FR-029` | `update_or_close_task` | Update `tasks_and_tickets` (`Closed` / notes) | `test_execution_lifecycle.py::test_act_29` |
-| 30 | `FR-030` | `reschedule_or_escalate_task` | Update `tasks_and_tickets` + insert `mock_notifications` | `test_execution_lifecycle.py::test_act_30` |
+| 01 | `FR-001` | `get_sales_vs_target` | Read `pos_transactions`, `daily_sales_targets` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 02 | `FR-002` | `get_sales_trend_7d` | Read `pos_transactions` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 03 | `FR-003` | `get_product_category_rankings` | Read `pos_transactions`, `products` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 04 | `FR-004` | `get_pos_basket_metrics` | Read `pos_transactions` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 05 | `FR-005` | `get_low_stock_products` | Read `inventory_balances`, `products` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 06 | `FR-006` | `get_overstocked_and_slow_moving` | Read `inventory_balances`, `pos_transactions` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 07 | `FR-007` | `get_delivery_risks` | Read `expected_deliveries` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 08 | `FR-008` | `get_high_return_products` | Read `pos_transactions`, `products` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 09 | `FR-009` | `get_understaffed_shifts` | Read `shift_schedules`, `shift_assignments` | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 10 | `FR-010` | `get_daily_priorities` | Read tasks, deliveries, inventory, shifts | `test_insights_activities.py::test_insight_activities_01_through_10` |
+| 11 | `FR-011` | `create_replenishment_task` | Insert `tasks_and_tickets` (`replenishment`) | `test_execution_inventory.py::test_act_11_replenishment_target_vs_missing_quantity` |
+| 12 | `FR-012` | `create_purchase_requisition` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_12_purchase_requisition_pending_approval` |
+| 13 | `FR-013` | `create_stock_transfer_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_13_stock_transfer_wh002_to_store001_and_reject_arbitrary`, `test_execution_inventory.py::test_act_13_nl_chat_full_workflow_and_validation` |
+| 14 | `FR-014` | `create_stock_count_task` | Insert `tasks_and_tickets` (`stock_count`) | `test_execution_inventory.py::test_act_14_15_16_17_18_inventory_and_pricing_activities` |
+| 15 | `FR-015` | `create_stock_investigation` | Insert `tasks_and_tickets` (`stock_investigation`) | `test_execution_inventory.py::test_act_14_15_16_17_18_inventory_and_pricing_activities` |
+| 16 | `FR-016` | `create_disposal_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_14_15_16_17_18_inventory_and_pricing_activities` |
+| 17 | `FR-017` | `create_merchandising_task` | Insert `tasks_and_tickets` (`merchandising`) | `test_execution_inventory.py::test_act_14_15_16_17_18_inventory_and_pricing_activities` |
+| 18 | `FR-018` | `create_price_correction_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_inventory.py::test_act_14_15_16_17_18_inventory_and_pricing_activities` |
+| 19 | `FR-019` | `create_promotion_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 20 | `FR-020` | `send_supplier_followup` | Insert `mock_notifications` | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 21 | `FR-021` | `record_goods_receipt_discrepancy` | Atomic insert `goods_receipt_discrepancies` + update `expected_deliveries` | `test_execution_inventory.py::test_act_21_goods_receipt_discrepancy_atomic_and_integrity` |
+| 22 | `FR-022` | `create_customer_complaint` | Insert `tasks_and_tickets` (`customer_complaint`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 23 | `FR-023` | `create_refund_approval_request` | Insert `operational_requests` (`Pending Approval`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 24 | `FR-024` | `create_roster_change_request` | Insert `operational_requests` (`Pending Approval`, `PLAN-02`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 25 | `FR-025` | `assign_shift_checklist` | Insert `tasks_and_tickets` (`checklist`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 26 | `FR-026` | `create_maintenance_ticket` | Insert `tasks_and_tickets` (`maintenance`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 27 | `FR-027` | `log_safety_incident` | Insert `tasks_and_tickets` (`safety_incident`) | `test_execution_ops.py::test_act_19_20_22_23_24_25_26_27_operations` |
+| 28 | `FR-028` | `send_area_manager_summary` | Insert `mock_notifications` | `test_execution_lifecycle.py::test_act_28_area_manager_summary_mock` |
+| 29 | `FR-029` | `update_or_close_task` | Update `tasks_and_tickets` (`Closed` / notes) | `test_execution_lifecycle.py::test_act_29_update_or_close_task_and_nonexistent_failure` |
+| 30 | `FR-030` | `reschedule_or_escalate_task` | Update `tasks_and_tickets` + insert `mock_notifications` | `test_execution_lifecycle.py::test_act_30_reschedule_or_escalate_overdue_task_and_notify_owner` |
 

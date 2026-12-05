@@ -34,3 +34,22 @@
    - *Issue*: Initial chat parser only handled `replenish` (`ACT-11`).
    - *Fix*: Added `nl_action_parser.py` covering all 20 execution activities (`11–30`) and `ACT-05 -> ACT-11` staff-name follow-ups (e.g., `"Assign replenishment to Ravi"`).
 
+---
+
+## 3. Post-Implementation Security & Reliability Audit Remediations
+1. **Single-Process SQLite Thread-Safety & Concurrency (`AUD-01`, `DEC-07`)**:
+   - *Finding*: Sharing a single `sqlite3.Connection` across FastAPI worker threads caused `OperationalError` HTTP 500s under concurrent load and 20-way `/approve` races.
+   - *Fix*: Added `LockedConnection` + `LockedCursor` (`threading.RLock`) for single-process synchronization, `PRAGMA busy_timeout = 5000`, `immediate_transaction()` across all writes, `lifespan` connection close, and HTTP `503` on `sqlite3.OperationalError`. Verified by `backend/tests/integration/test_sqlite_concurrency.py` (including `test_twenty_concurrent_approvals_single_execution`).
+2. **Bearer-Token Auth & Session/Action Ownership (`AUD-02`, `DEC-06`)**:
+   - *Finding*: Unauthenticated endpoints allowed cross-session `session_id` hijacking and unauthorized `/approve`, `/reject`, `/records`, and `/audit` access.
+   - *Fix*: Added HMAC-SHA256 bearer tokens (`backend/src/auth.py`), `POST /api/auth/login`, `session_owners` binding, `actor_id` checks on `/approve` & `/reject`, and `auth_rejected` audit logging on `403`. Verified by `backend/tests/integration/test_auth_and_ownership.py`.
+3. **`ACT-13` Stock Transfer & NL Parser Validation (`BL-01`–`BL-03`)**:
+   - *Finding*: `nl_action_parser.py` emitted `create_transfer_request` instead of `create_stock_transfer_request`, stripped negative signs, and deferred invalid ID checks.
+   - *Fix*: Aligned `ACT-13` to `create_stock_transfer_request`, added `from`/`to` location parsing, rejected negative/zero/oversized (`>100,000`) quantities, and validated SKUs/deliveries/transactions/tasks upfront (`test_execution_inventory.py`).
+4. **LLM Resilience, Prompt Separation & API Hardening (`AUD-03`–`AUD-06`)**:
+   - *Fix*: Added deterministic summary fallback on LLM failure (`insights_agent.py`), `system_instruction` separation (`llm_client.py`), `/api/audit` pagination (`limit`/`offset`), per-actor sliding-window rate limiting (`RATE_LIMIT_PER_MINUTE`, `429`), and strict `ChatRequest` validation (`extra="forbid"`, non-blank `message`).
+5. **Deferred Production Capabilities (Not Implemented in v1)**:
+   - Multi-user / multi-store OIDC/SSO authentication and fine-grained RBAC (v1 uses single-manager `MGR-001` / `STORE-001` demo identity).
+   - Multi-process / horizontally scaled database (PostgreSQL + Alembic migrations) and centralized observability (structured JSON logs, OpenTelemetry).
+   - Single-turn compound-query splitting/merging (v1 supports single-intent routing per turn + `FR-033` multi-turn follow-ups).
+

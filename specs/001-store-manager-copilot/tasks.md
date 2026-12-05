@@ -143,9 +143,18 @@ description: "Dependency-ordered implementation task list for Store Manager Copi
 ## Phase 8: Polish, E2E Verification, ADRs & Interview Prep
 
 - [X] T034 [P] Implement TypeScript/Node Playwright E2E tests (`@playwright/test` in `frontend/package.json` and `frontend/playwright.config.ts`) covering insights query (no preview), preview -> approve -> `reference_id` retrieval, and reject flow in `frontend/tests/e2e/web_ui.spec.ts` (`DEC-05`, `FR-039`)
-- [X] T035 [P] Record Phase 4 ADRs (`DEC-01`–`DEC-05`) in `docs/decisions/` and interview preparation notes in `docs/interview/` (`AGENTS.md` §7, §12)
+- [X] T035 [P] Record ADRs (`DEC-01`–`DEC-07`, `PLAN-01`–`PLAN-02`) in `docs/decisions/` and interview preparation notes in `docs/interview/` (`AGENTS.md` §7, §12)
 - [X] T036 [P] Write root `README.md` with setup, architecture overview, and validation instructions (`quickstart.md`)
 - [X] T037 Run full `pytest` + Playwright verification suite and confirm all 30 activities and edge cases pass (`AGENTS.md` §8)
+
+---
+
+## Post-Implementation Security & Concurrency Hardening (Verified)
+
+- [X] `AUD-01` (`DEC-07`): Single-process `LockedConnection`/`LockedCursor` (`RLock`), `busy_timeout = 5000`, `lifespan` close, and HTTP `503` lock handler (`backend/tests/integration/test_sqlite_concurrency.py::test_twenty_concurrent_approvals_single_execution` et al.)
+- [X] `AUD-02` (`DEC-06`): HMAC-SHA256 bearer-token auth (`backend/src/auth.py`), `session_owners`, `actor_id` checks on `/approve` & `/reject`, and `auth_rejected` `403` audit logging (`backend/tests/integration/test_auth_and_ownership.py`)
+- [X] `AUD-03`–`AUD-06`: LLM outage deterministic fallback (`insights_agent.py`), `system_instruction` separation (`llm_client.py`), `/api/audit` pagination & rate limiting (`RATE_LIMIT_PER_MINUTE`), and strict `ChatRequest` validation (`contracts.py`)
+- [X] `BL-01`–`BL-03`: Canonical `create_stock_transfer_request` (`ACT-13`) and upfront quantity (`1..100,000`) & ID validation in `nl_action_parser.py` (`test_execution_inventory.py`)
 
 ---
 

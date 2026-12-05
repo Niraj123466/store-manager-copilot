@@ -86,7 +86,7 @@
 - **Date:** 2026-12-05
 - **Context & Requirements:** Sharing a raw `sqlite3.Connection` across FastAPI AnyIO worker threads caused `OperationalError` 500s and interleaved cursor reads under concurrent requests (`AUD-01`).
 - **Alternatives Considered:** (A) `LockedConnection` + `LockedCursor` (`threading.RLock`) with `PRAGMA busy_timeout = 5000`, `immediate_transaction()` on all writes, `lifespan` connection close, and `503` handler on `sqlite3.OperationalError`; (B) Refactoring all repositories/agents for per-request connections (breaks `:memory:` test fixtures).
-- **Selected Approach & Rationale:** Option A preserves existing `:memory:` test injection and `PLAN-01` semantics while eliminating intra-process SQLite thread races.
+- **Selected Approach & Rationale:** Option A preserves existing `:memory:` test injection and `PLAN-01` semantics. Improves single-process SQLite concurrency handling by synchronizing shared-connection access across FastAPI worker threads. The implementation prevents handled SQLite operational errors from surfacing as unhandled HTTP 500 responses and returns HTTP 503 when the database cannot complete an operation. `busy_timeout` improves resilience to external database locks. Multi-process or horizontally scaled SQLite deployments remain unsupported by this design; PostgreSQL is deferred.
 - **Verification:** `backend/tests/integration/test_sqlite_concurrency.py` (including 20-way concurrent `/approve` race).
 - **Status:** APPROVED & IMPLEMENTED
 
