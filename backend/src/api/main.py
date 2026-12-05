@@ -54,6 +54,14 @@ def get_current_actor(
     token = authorization[7:].strip()
     actor = verify_access_token(token, request.app.state.auth_secret)
     if actor.store_id != request.app.state.store_id:
+        request.app.state.audit_repo.log_event(
+            store_id=request.app.state.store_id,
+            actor_id=actor.actor_id,
+            event_type="auth_rejected",
+            operation="bearer_store_check",
+            inputs={"claimed_store_id": actor.store_id},
+            outcome="rejected_403",
+        )
         raise HTTPException(status_code=403, detail="Actor is not authorized for this store")
     return actor
 
@@ -173,6 +181,7 @@ def create_app(
         allow_headers=["*"],
     )
     app.state.execution_agent = execution_agent
+    app.state.audit_repo = audit_repo
     app.state.auth_secret = cfg.auth_secret
     app.state.store_id = cfg.store_id
     app.state.rate_lock = threading.Lock()
@@ -190,6 +199,14 @@ def create_app(
     @app.post("/api/auth/login")
     def login(req: LoginRequest) -> dict[str, Any]:
         if req.actor_id != cfg.actor_id or req.store_id != cfg.store_id:
+            audit_repo.log_event(
+                store_id=cfg.store_id,
+                actor_id=req.actor_id,
+                event_type="auth_rejected",
+                operation="auth_login",
+                inputs={"requested_actor_id": req.actor_id, "requested_store_id": req.store_id},
+                outcome="rejected_403",
+            )
             raise HTTPException(status_code=403, detail="Unauthorized actor or store for this local instance")
         token = create_access_token(
             actor_id=cfg.actor_id,

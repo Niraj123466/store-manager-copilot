@@ -18,7 +18,7 @@ Retail store managers spend significant time querying fragmented POS, inventory,
    - Routes read-only queries to `InsightsAgent` and write requests to `ExecutionAgent`.
 3. **InsightsAgent (`backend/src/agents/insights_agent.py`)**:
    - Calls `InsightsToolkit` backed by `ReadOnlyStoreRepository` (enforces `store_id == STORE-001`) and deterministic `calculators/insights.py` functions.
-   - Passes `system_prompt` separately via `GenerateContentConfig(system_instruction=...)` and falls back to the verified deterministic `summary` if the LLM raises or times out.
+   - Passes `system_prompt` separately via `GenerateContentConfig(system_instruction=...)` to phrase explanations of already-computed numbers (routing and parameter extraction never use the LLM), and falls back to the verified deterministic `summary` if the LLM raises or times out.
    - Never mutates operational tables and never returns an `ActionPreview`.
 4. **ExecutionAgent (`backend/src/agents/execution_agent.py`)**:
    - Validates inputs via Pydantic contracts (`models/contracts.py`) and `nl_action_parser.py` (rejecting negative/zero/oversized quantities and non-existent IDs upfront) and checks store boundaries (only `STORE-001`, plus `WH-002 -> STORE-001` for transfers).

@@ -42,13 +42,18 @@ def test_tampered_or_expired_token_rejected_401() -> None:
 
 
 def test_unauthorized_store_or_actor_rejected_403() -> None:
-    _, cfg, client = _app_and_client()
+    app, cfg, client = _app_and_client()
     assert client.post("/api/auth/login", json={"actor_id": "MGR-999", "store_id": "STORE-001"}).status_code == 403
     assert client.post("/api/auth/login", json={"actor_id": "MGR-001", "store_id": "STORE-999"}).status_code == 403
 
     wrong_store_tok = create_access_token(actor_id="MGR-001", store_id="STORE-999", secret=cfg.auth_secret)
     r = client.get("/api/audit", headers={"Authorization": f"Bearer {wrong_store_tok}"})
     assert r.status_code == 403
+
+    # FR-034: 403 rejections are recorded in audit_logs
+    events = app.state.audit_repo.list_events("STORE-001")
+    rejected = [e for e in events if e.event_type == "auth_rejected" and e.outcome == "rejected_403"]
+    assert len(rejected) == 3
 
 
 def test_cross_session_and_cross_actor_hijack_blocked_403() -> None:

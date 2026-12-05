@@ -92,7 +92,7 @@ frontend/
 ├── package.json
 ├── vite.config.ts
 └── src/
-    ├── App.tsx                  # Chat layout, reference_date banner, audit/record lookup drawer
+    ├── App.tsx                  # Chat layout and reference_date/store_id banner (records/audit lookup via backend API)
     ├── api/client.ts            # Typed fetch wrapper for FastAPI endpoints
     └── components/
         ├── ChatThread.tsx       # Multi-turn messages & deterministic insight rendering
@@ -100,7 +100,7 @@ frontend/
         └── ReferenceBadge.tsx   # Displays active reference_date & store_id (STORE-001)
 
 docs/
-├── decisions/                   # ADRs (DEC-01..DEC-05)
+├── decisions/                   # ADRs (DEC-01..DEC-07)
 └── interview/                   # Interview preparation notes
 ```
 

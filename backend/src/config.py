@@ -42,6 +42,7 @@ class Settings:
         api_key = os.getenv("GEMINI_API_KEY") or None
         model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         auth_secret = os.getenv("AUTH_SECRET") or secrets.token_urlsafe(32)
+        rate_limit = max(1, int(os.getenv("RATE_LIMIT_PER_MINUTE", "120")))
         return cls(
             db_path=db_path,
             reference_date=ref_date,
@@ -49,5 +50,6 @@ class Settings:
             gemini_api_key=api_key,
             gemini_model=model,
             auth_secret=auth_secret,
+            rate_limit_per_minute=rate_limit,
         )
 

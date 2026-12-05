@@ -152,3 +152,9 @@ def test_gemini_client_passes_system_instruction_separately() -> None:
     assert captured["contents"] == "USER_METRICS"
     assert getattr(captured["config"], "system_instruction", None) == "SYSTEM_RULES"
 
+
+def test_rate_limit_from_env(monkeypatch) -> None:
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "42")
+    cfg = Settings.from_env()
+    assert cfg.rate_limit_per_minute == 42
+

@@ -160,7 +160,7 @@ class Coordinator:
             reply, data = self._insights.handle(activity, params)
             self._audit.log_event(
                 store_id=self._store_id,
-                actor_id=self._actor_id,
+                actor_id=actor_id or self._actor_id,
                 event_type="insight_query",
                 operation=activity,
                 inputs={"session_id": session_id, "params": params},
@@ -210,7 +210,7 @@ class Coordinator:
             reply = "".join(chunks)
             self._audit.log_event(
                 store_id=self._store_id,
-                actor_id=self._actor_id,
+                actor_id=actor_id or self._actor_id,
                 event_type="insight_query",
                 operation=activity,
                 inputs={"session_id": session_id, "params": params},
@@ -230,7 +230,7 @@ class Coordinator:
             )
             return
 
-        resp = self.handle_message(session_id, message)
+        resp = self.handle_message(session_id, message, actor_id=actor_id)
         if resp.get("reply"):
             yield ("chunk", {"delta": resp["reply"]})
         yield ("done", resp)
