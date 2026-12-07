@@ -1,15 +1,65 @@
-"""Read-only Insights Agent handling Activities 01-10 (FR-001..FR-010, FR-032)."""
+"""Read-only Insights Agent handling Activities 01-10 (FR-001..FR-010, FR-032, FR-055, FR-056)."""
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from typing import Any
 
-from agents.llm_client import LLMClient
+from agents.llm_client import DeterministicFallbackLLMClient, LLMClient
+from models.routing import ResponseLanguage
 from tools.insights_tools import InsightsToolkit
 
 logger = logging.getLogger(__name__)
+
+_LANGUAGE_LABELS: dict[ResponseLanguage, str] = {
+    ResponseLanguage.EN: "English",
+    ResponseLanguage.HI: "Hindi",
+    ResponseLanguage.MR: "Marathi",
+    ResponseLanguage.EN_HI: "mixed English and Hindi (Hinglish)",
+    ResponseLanguage.EN_MR: "mixed English and Marathi",
+}
+
+_NUMERIC_OR_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b"
+    r"|(?<![A-Za-z0-9_.])[+-]?\d+(?:\.\d+)?(?:%|kg|g|ml|l|pk|ct|bags|x|d)?(?![A-Za-z0-9_]|\.\d)",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_TOKEN_RE = re.compile(r"\[\[NUM_(\d+)\]\]")
+_MALFORMED_PLACEHOLDER_RE = re.compile(r"\[\[NUM|NUM_\d*\]\]?")
+_SAFE_CODE_ID_RE = re.compile(r"\b(?:P[123]|(?:SKU|DEL|TSK|STF|TX|ACT|REQ|SHF|NOTIF|EVT)-\d+)\b")
+
+
+def protect_numeric_tokens(summary: str) -> tuple[str, list[str]]:
+    """Replace deterministic dates and numeric facts with ordered [[NUM_k]] placeholders."""
+    tokens: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        idx = len(tokens)
+        tokens.append(match.group(0))
+        return f"[[NUM_{idx}]]"
+
+    templated = _NUMERIC_OR_DATE_RE.sub(_replace, summary)
+    return templated, tokens
+
+
+def verify_and_reinsert(phrased: str, expected_tokens: list[str]) -> str | None:
+    """Validate exact placeholders & reject unexpected digits before deterministic reinsertion."""
+    if not phrased or not phrased.strip():
+        return None
+    found = [int(m.group(1)) for m in _PLACEHOLDER_TOKEN_RE.finditer(phrased)]
+    if sorted(found) != list(range(len(expected_tokens))):
+        return None
+
+    stripped = _PLACEHOLDER_TOKEN_RE.sub("<TOK>", phrased)
+    if _MALFORMED_PLACEHOLDER_RE.search(stripped):
+        return None
+    stripped_no_ids = _SAFE_CODE_ID_RE.sub("", stripped)
+    if re.search(r"\d", stripped_no_ids):
+        return None
+
+    return _PLACEHOLDER_TOKEN_RE.sub(lambda m: expected_tokens[int(m.group(1))], phrased)
 
 
 class InsightsAgent:
@@ -71,40 +121,72 @@ class InsightsAgent:
         return summary, data
 
     _SYSTEM_PROMPT = (
-        "Explain the following verified store metrics clearly without changing any numbers. "
+        "Translate or phrase only the template labels in the requested language while preserving "
+        "every [[NUM_k]] placeholder token verbatim and keeping comparison direction, trends, "
+        "rankings, and conclusions unchanged. Do not add any new numbers. "
         "Use short Markdown bullet points (- item) on separate lines when listing multiple metrics."
     )
 
-    def handle(self, activity: str, params: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+    @staticmethod
+    def _build_phrasing_prompt(response_language: ResponseLanguage) -> str:
+        lang_label = _LANGUAGE_LABELS.get(response_language, "English")
+        return f"{InsightsAgent._SYSTEM_PROMPT} Target response language: {lang_label}."
+
+    def handle(
+        self,
+        activity: str,
+        params: dict[str, Any] | None = None,
+        *,
+        response_language: ResponseLanguage = ResponseLanguage.EN,
+    ) -> tuple[str, dict[str, Any]]:
         summary, data = self._compute_insight(activity, params)
+        if isinstance(self._llm, DeterministicFallbackLLMClient):
+            return summary, data
+        templated, expected_tokens = protect_numeric_tokens(summary)
         try:
-            reply = self._llm.generate_text(self._SYSTEM_PROMPT, summary)
+            raw_reply = self._llm.generate_text(self._build_phrasing_prompt(response_language), templated)
+            verified = verify_and_reinsert(raw_reply, expected_tokens)
+            if verified is None:
+                logger.warning("Placeholder verification failed for %s; falling back to deterministic summary", activity)
+                return summary, data
+            return verified, data
         except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
             logger.warning("LLM generate_text failed (%s); falling back to deterministic summary", type(exc).__name__)
-            reply = summary
-        return reply, data
+            return summary, data
 
     def handle_stream(
-        self, activity: str, params: dict[str, Any] | None = None
+        self,
+        activity: str,
+        params: dict[str, Any] | None = None,
+        *,
+        response_language: ResponseLanguage = ResponseLanguage.EN,
     ) -> tuple[Iterator[str], dict[str, Any]]:
         summary, data = self._compute_insight(activity, params)
+        if isinstance(self._llm, DeterministicFallbackLLMClient):
+            return self._llm.generate_text_stream(self._SYSTEM_PROMPT, summary), data
+
+        templated, expected_tokens = protect_numeric_tokens(summary)
 
         def _safe_stream() -> Iterator[str]:
-            emitted = False
             try:
-                for chunk in self._llm.generate_text_stream(self._SYSTEM_PROMPT, summary):
-                    if chunk:
-                        emitted = True
-                        yield chunk
+                chunks = [
+                    c
+                    for c in self._llm.generate_text_stream(
+                        self._build_phrasing_prompt(response_language), templated
+                    )
+                    if c
+                ]
+                verified = verify_and_reinsert("".join(chunks), expected_tokens) if chunks else None
+                final_text = verified if verified is not None else summary
             except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
                 logger.warning(
                     "LLM generate_text_stream failed (%s); falling back to deterministic summary",
                     type(exc).__name__,
                 )
-                yield summary if not emitted else f"\n\n{summary}"
-                return
-            if not emitted:
-                yield summary
+                final_text = summary
+            parts = final_text.split(" ")
+            for i, part in enumerate(parts):
+                yield part if i == len(parts) - 1 else f"{part} "
 
         return _safe_stream(), data
 

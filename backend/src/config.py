@@ -15,6 +15,17 @@ TRUSTED_STORE_ID = "STORE-001"
 TRUSTED_SECONDARY_LOCATION_ID = "WH-002"
 TRUSTED_ACTOR_ID = "MGR-001"
 
+CLASSIFICATION_TOTAL_BUDGET_SECONDS = 5.0
+CLASSIFICATION_ATTEMPT_TIMEOUT_SECONDS = 3.0
+CLASSIFICATION_RETRY_MIN_REMAINING_SECONDS = 1.5
+CLASSIFICATION_MAX_TRANSIENT_RETRIES = 1
+MEMORY_RECENT_TURNS_LIMIT = 10
+MEMORY_LOOKBACK_TURNS_LIMIT = 50
+MEMORY_MAX_VALIDATED_RECORDS = 15
+MEMORY_INACTIVITY_TTL_HOURS = 24
+MEMORY_MAX_TURN_CHARS = 500
+MEMORY_MAX_TOTAL_CONTEXT_CHARS = 6000
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -30,6 +41,8 @@ class Settings:
     gemini_model: str = "gemini-3.5-flash-lite"
     auth_secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     rate_limit_per_minute: int = 120
+    classification_total_budget_seconds: float = CLASSIFICATION_TOTAL_BUDGET_SECONDS
+    classification_attempt_timeout_seconds: float = CLASSIFICATION_ATTEMPT_TIMEOUT_SECONDS
 
     @classmethod
     def from_env(cls) -> Settings:

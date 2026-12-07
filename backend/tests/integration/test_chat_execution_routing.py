@@ -25,6 +25,23 @@ def test_pdf_example_insights_to_action_followup_to_ravi() -> None:
     assert r1.status_code == 200
     assert r1.json()["pending_action"] is None
 
+    # CL-16: multiple low-stock items without specifying SKU or lowest-stock must clarify
+    r_ambig = client.post(
+        "/api/chat",
+        json={"session_id": "s-pdf", "message": "Assign replenishment to Ravi"},
+    )
+    assert r_ambig.status_code == 200
+    assert r_ambig.json()["pending_action"] is None
+    assert "Multiple low-stock products" in r_ambig.json()["reply"]
+
+    # Explicit lowest-stock resolution (C1 Option 1)
+    r_lowest = client.post(
+        "/api/chat",
+        json={"session_id": "s-pdf", "message": "Which of those has the lowest stock?"},
+    )
+    assert r_lowest.status_code == 200
+    assert "SKU-001" in r_lowest.json()["reply"]
+
     r2 = client.post(
         "/api/chat",
         json={"session_id": "s-pdf", "message": "Assign replenishment to Ravi"},

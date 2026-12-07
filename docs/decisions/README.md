@@ -90,3 +90,47 @@
 - **Verification:** `backend/tests/integration/test_sqlite_concurrency.py` (including 20-way concurrent `/approve` race).
 - **Status:** APPROVED & IMPLEMENTED
 
+---
+
+## DEC-08: Hybrid Structured Intent Classification & Deterministic Fallback
+
+- **Date:** 2026-12-07
+- **Context & Requirements:** English keyword/regex routing failed on paraphrases, typos, retail shorthand, and Hindi/Marathi/mixed-language requests (`FR-042`–`FR-045`, `FR-055`, `NFR-002`, `NFR-003`, `CL-17`, `CL-19`).
+- **Alternatives Considered:** (A) Read-only `google-genai` structured JSON classifier (`IntentClassification` with closed enums, strict per-activity parameters, `5.0s` total / `3.0s` per-attempt timeout, `HttpRetryOptions(attempts=1)` disabling SDK retries, max `1` Python transient retry when `>= 1.5s` remains) with deterministic English fallback (`_detect_insight_activity` + `parse_execution_intent`); (B) Heavyweight framework (LangGraph/CrewAI); (C) Regex-only multilingual dictionaries.
+- **Selected Approach & Rationale:** Option A preserves `DEC-02` explicit orchestration, zero LLM execution/DB permissions, offline deterministic CI (`NFR-005`), and separated opt-in live evaluation (`NFR-006`).
+- **Verification:** `backend/tests/unit/test_intent_classification.py`, `backend/tests/integration/test_hybrid_routing_and_security.py`, `backend/tests/eval/test_routing_eval.py`.
+- **Status:** APPROVED & IMPLEMENTED
+
+---
+
+## DEC-09: Two-Layer Hybrid Conversational Memory Reusing `conversation_turns.metadata_json`
+
+- **Date:** 2026-12-07
+- **Context & Requirements:** Single-turn `LIMIT 1` assistant metadata lost prior entities after >= 3 unrelated turns (`FR-046`–`FR-048`, `CL-15`, `CL-18`).
+- **Alternatives Considered:** (A) Reuse `conversation_turns` and `metadata_json` via `HybridMemoryStore` (recent 10 turns `<= 500` chars/turn + up to 15 DB-validated records from <= 50 earlier assistant turns, `24h` inactivity TTL, `6,000`-char context cap, user turns strictly untrusted); (B) New SQLite migration table or external vector DB / Redis.
+- **Selected Approach & Rationale:** Option A requires zero schema migration, preserves `session_owners` isolation (`DEC-06`), and handles malformed historical metadata gracefully (`TS-035`).
+- **Verification:** `backend/tests/unit/test_hybrid_memory.py`, `backend/tests/integration/test_hybrid_memory_and_resolution.py`.
+- **Status:** APPROVED & IMPLEMENTED
+
+---
+
+## DEC-10: Dedicated Deterministic Entity-Resolution & Context-Grounded Action Lookup
+
+- **Date:** 2026-12-07
+- **Context & Requirements:** Candidate entities from Gemini or multi-turn memory must be deterministically verified against `STORE-001` before previewing (`FR-049`–`FR-052`, `CL-16`).
+- **Alternatives Considered:** (A) Centralized `DeterministicEntityResolver` (`backend/src/agents/entity_resolver.py`) shared by Gemini and fallback paths, enforcing exact/none/multiple clarification, unified 5-rule `ACT-05` tie-breaking (`CL-16`), `CL-11` vs. `ACT-12` quantity validation, and session-context-only live action lookup; (B) Injecting raw DB catalogs into LLM prompts or duplicating lookups.
+- **Selected Approach & Rationale:** Option A keeps raw DB tables out of prompts (`NFR-004`), prevents silent wrong-SKU guesses on multi-item `ACT-05` or tied lowest stock, and blocks guessing a global single pending action outside session context (`FR-052`).
+- **Verification:** `backend/tests/unit/test_entity_resolver.py`, `backend/tests/integration/test_hybrid_memory_and_resolution.py`, `backend/tests/integration/test_chat_execution_routing.py`.
+- **Status:** APPROVED & IMPLEMENTED
+
+---
+
+## DEC-11: Defense-in-Depth Prompt-Injection Guard & Numeric Placeholder Protection
+
+- **Date:** 2026-12-07
+- **Context & Requirements:** LLM routing and multilingual insight phrasing expand prompt-injection and numeric-mutation surfaces (`FR-053`–`FR-056`, `CL-20`, `NFR-004`).
+- **Alternatives Considered:** (A) Multi-layer `security_guard.py` (XML-escaped untrusted delimiters, zero classifier tools/DB, deterministic pre/post-guards ensuring `prompt_injection`/`out_of_scope` never enter execution parser, metadata-only `CL-20` audit events without raw text or digests) + `InsightsAgent` constrained template phrasing with `[[NUM_k]]` placeholder protection, exact validation, deterministic reinsertion, and verified-summary fallback; (B) LLM-only detection without deterministic enforcement.
+- **Selected Approach & Rationale:** Option A enforces security boundaries deterministically even when Gemini fails or emits malformed JSON (`TS-047`), while preserving Python authority over KPI facts, comparison direction, trends, rankings, and conclusions (`FR-056`).
+- **Verification:** `backend/tests/unit/test_security_guard.py`, `backend/tests/unit/test_placeholder_guard.py`, `backend/tests/integration/test_hybrid_routing_and_security.py`.
+- **Status:** APPROVED & IMPLEMENTED
+

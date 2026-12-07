@@ -13,12 +13,11 @@ Retail store managers spend significant time querying fragmented POS, inventory,
 1. **Frontend (`frontend/`)**: React + Vite + TypeScript chat UI bootstraps a bearer token via `POST /api/auth/login` (`client.ts`) and sends authenticated `POST /api/chat/stream` requests with `session_id` and `message`.
 2. **Coordinator (`backend/src/agents/coordinator.py`)**:
    - Enforces `session_owners` binding so one actor cannot hijack another actor's `session_id` (`403`).
-   - Persists the user turn in `conversation_turns`.
-   - Resolves follow-up context (e.g., `"Which of those has the lowest stock?"` after `ACT-05`).
-   - Routes read-only queries to `InsightsAgent` and write requests to `ExecutionAgent`.
+   - Runs a unified `_prepare_turn()` pipeline for both `handle_message()` and `handle_message_stream()` (`FR-045`): deterministic security pre-guards (`security_guard.py`), two-layer hybrid memory (`memory.py`: 10 recent turns + up to 15 DB-validated records across 50 assistant turns within 24h TTL), read-only `classify_intent()` (`5s` total / `3s` attempt budget, `CL-17`) with deterministic fallback, and deterministic `STORE-001` entity resolution (`entity_resolver.py`, `CL-16`).
+   - Routes read-only queries to `InsightsAgent` and validated operational requests to `ExecutionAgent`.
 3. **InsightsAgent (`backend/src/agents/insights_agent.py`)**:
    - Calls `InsightsToolkit` backed by `ReadOnlyStoreRepository` (enforces `store_id == STORE-001`) and deterministic `calculators/insights.py` functions.
-   - Passes `system_prompt` separately via `GenerateContentConfig(system_instruction=...)` to phrase explanations of already-computed numbers (routing and parameter extraction never use the LLM), and falls back to the verified deterministic `summary` if the LLM raises or times out.
+   - Python retains full control over computed facts, comparison direction, trend classifications, rankings, and conclusions. Numeric facts and ISO dates are protected as `[[NUM_k]]` placeholders before optional multilingual phrasing (`en`, `hi`, `mr`, `en-hi`, `en-mr`), validated against missing, duplicated, altered, or unexpected numbers (`FR-056`), reinserted deterministically, and fallen back to the verified deterministic `summary` on any mismatch or LLM failure.
    - Never mutates operational tables and never returns an `ActionPreview`.
 4. **ExecutionAgent (`backend/src/agents/execution_agent.py`)**:
    - Validates inputs via Pydantic contracts (`models/contracts.py`) and `nl_action_parser.py` (rejecting negative/zero/oversized quantities and non-existent IDs upfront) and checks store boundaries (only `STORE-001`, plus `WH-002 -> STORE-001` for transfers).
@@ -47,9 +46,12 @@ Retail store managers spend significant time querying fragmented POS, inventory,
 - **Q: How do you handle concurrent or duplicate approve clicks?**
   - *Answer*: `claim_for_execution` uses `BEGIN IMMEDIATE` in SQLite. The first caller transitions `pending -> approved` and executes; a second caller either receives the persisted terminal `executed`/`failed` result idempotently or `409 Conflict` if execution is still in-flight.
 - **Q: How do you test LLM-backed flows deterministically in CI?**
-  - *Answer*: `LLMClient` defaults to `DeterministicFallbackLLMClient` when `GEMINI_API_KEY` is unset, and all 30 activities have deterministic Python calculators and Pydantic-validated tools tested by `pytest` and Playwright.
+  - *Answer*: `LLMClient` defaults to `DeterministicFallbackLLMClient` when `GEMINI_API_KEY` is unset, structured intent classification (`IntentClassification`) is tested with mocked structured outputs and forced timeout/429/5xx/malformed-JSON doubles, and all 30 activities have deterministic Python calculators and Pydantic-validated tools tested by `pytest` and Playwright. Live Gemini accuracy is measured separately via an explicit `--live` evaluation runner (`backend/tests/eval/run_live_eval.py`).
+- **Q: Why is LLM prompt-injection detection not your primary security boundary?**
+  - *Answer*: Model classification is only a supplementary signal (`FR-053`). Security is enforced deterministically in Python: the classifier has zero tools or SQL access, `security_guard.py` blocks overt overrides/exfiltrations/chat-approvals, malformed-JSON fallbacks still pass through `STORE-001` validation, `PendingAction` requires explicit UI `/approve`, and security audit logs store metadata only without raw prompt text (`CL-20`).
 
 ## 6. Verification Evidence
-- Backend: `pytest` — **71 passed** across unit, contract, auth/ownership, SQLite concurrency, and 30-activity integration suites; `ruff check` passes cleanly.
+- Backend: `pytest` — **130 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
+- Live Gemini evaluation (`backend/tests/eval/run_live_eval.py --live --delay 4.0`, `gemini-3.5-flash-lite`): **35/37 (94.6%)** overall accuracy, **0** Insight/Execution confusions, **1253.7 ms** mean latency.
 - Frontend: `npm run build` (`tsc -b && vite build`) and Playwright E2E (`frontend/tests/e2e/web_ui.spec.ts` — **3 passed**).
 

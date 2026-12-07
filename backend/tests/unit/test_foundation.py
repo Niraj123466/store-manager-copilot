@@ -127,9 +127,11 @@ def test_pending_action_reject_and_failed_terminal_states() -> None:
 def test_llm_client_fallback_without_api_key() -> None:
     fallback = DeterministicFallbackLLMClient()
     assert fallback.generate_text("sys", "hello") == "hello"
+    assert fallback.classify_intent(system_prompt="sys", user_context_payload="hello") is None
     gemini = GeminiLLMClient(api_key="")
     assert not gemini.is_configured
     assert gemini.generate_text("sys", "deterministic summary") == "deterministic summary"
+    assert gemini.classify_intent(system_prompt="sys", user_context_payload="hello") is None
 
 
 def test_gemini_client_passes_system_instruction_separately() -> None:

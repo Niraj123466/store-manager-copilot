@@ -9,13 +9,15 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from agents.nl_action_parser import parse_execution_intent
+from agents.memory import HybridMemoryContext
+from agents.nl_action_parser import build_execution_from_classification, parse_execution_intent
 from models.contracts import (
     ActionDecisionResponse,
     ActionPreviewDTO,
     ToolResult,
 )
 from models.domain import PendingActionStatus
+from models.routing import IntentClassification
 from repositories.audit_and_actions import AuditRepository, PendingActionRepository
 
 ToolDispatcher = Callable[[str, dict[str, Any], str], ToolResult]
@@ -87,7 +89,12 @@ class ExecutionAgent:
         }
 
     def handle_request(
-        self, *, session_id: str, message: str, last_meta: dict[str, Any]
+        self,
+        *,
+        session_id: str,
+        message: str,
+        last_meta: dict[str, Any],
+        memory_ctx: HybridMemoryContext | None = None,
     ) -> dict[str, Any]:
         """Parse natural-language operational requests (Activities 11-30) into validated previews."""
         parsed = parse_execution_intent(
@@ -96,6 +103,7 @@ class ExecutionAgent:
             ref_iso=self._ref_iso,
             message=message,
             last_meta=last_meta,
+            memory_ctx=memory_ctx,
         )
         if isinstance(parsed, str):
             return {
@@ -123,6 +131,47 @@ class ExecutionAgent:
             "insight_data": None,
             "pending_action": None,
         }
+
+    def handle_classified_intent(
+        self,
+        *,
+        session_id: str,
+        message: str,
+        classification: IntentClassification,
+        last_meta: dict[str, Any],
+        memory_ctx: HybridMemoryContext | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Resolve & validate a model-classified execution intent (ACT-11..30) into preview or clarification."""
+        resolved = build_execution_from_classification(
+            conn=self._conn,
+            store_id=self._store_id,
+            actor_id=self._actor_id,
+            ref_iso=self._ref_iso,
+            message=message,
+            classification=classification,
+            last_meta=last_meta,
+            memory_ctx=memory_ctx,
+        )
+        if isinstance(resolved, str):
+            return (
+                {
+                    "session_id": session_id,
+                    "reply": resolved,
+                    "agent_used": "ExecutionAgent",
+                    "reference_date": self._ref_iso,
+                    "insight_data": None,
+                    "pending_action": None,
+                },
+                [],
+            )
+        action_type, payload, summary, validated_entities = resolved
+        resp = self.create_preview(
+            session_id=session_id,
+            action_type=action_type,
+            payload=payload,
+            preview_summary=summary,
+        )
+        return resp, validated_entities
 
     def approve_action(self, action_id: str, actor_id: str | None = None) -> ActionDecisionResponse:
         if actor_id is not None:

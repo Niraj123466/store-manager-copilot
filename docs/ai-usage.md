@@ -14,6 +14,10 @@
    - Generated `T001`–`T037` and executed in 8 reviewable batches (`Batch 1`–`Batch 8`), stopping after each batch for Technical Owner review and test verification.
 3. **Convergence & Post-Review Refinements (`/speckit-converge`)**
    - Verified 100% alignment between `spec.md`, `plan.md`, `tasks.md`, and code.
+4. **Feature 002 — Intelligent Routing, Hybrid Memory & Security Upgrade (`002-intelligent-routing-memory-security`)**
+   - Extended requirements `FR-042`–`FR-057`, `NFR-002`–`NFR-006`, `SC-008`–`SC-015`, `TS-001`–`TS-048`, and resolved `CL-15`–`CL-20` + `DEC-08`–`DEC-11`.
+   - Verified `google-genai 3.7.0` SDK behavior (`HttpOptions.timeout` in milliseconds; `HttpRetryOptions(attempts=1)` to disable SDK retries and enforce the `5s` total / `3s` attempt budget in Python).
+   - Delivered in 6 reviewed batches (`T038`–`T062`) covering closed `IntentClassification` (`models/routing.py`), `HybridMemoryStore` (`memory.py`), `DeterministicEntityResolver` (`entity_resolver.py`), `security_guard.py` (`CL-20` metadata-only audit), `InsightsAgent` `[[NUM_k]]` placeholder protection (`FR-056`), unified sync/stream `Coordinator` routing (`FR-045`), and separated offline/live evaluation (`backend/tests/eval/`).
 
 ---
 
