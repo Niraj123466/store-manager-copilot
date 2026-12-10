@@ -134,3 +134,9 @@ description: "Dependency-ordered implementation task list for Feature 002: Intel
 
 - **MVP Increment**: Phases 1–4 (`T038`–`T056`), delivering end-to-end hybrid structured routing, safe deterministic fallback, 2-layer hybrid memory, deterministic `STORE-001` entity resolution, prompt-injection defenses, streaming parity, and numeric placeholder integrity—all verified offline via `pytest`.
 
+---
+
+## Phase 7: Convergence
+
+- [X] T063 [US2] Enforce identical `has_act05_memory` read-only follow-up resolution (`"Which of those has the lowest stock?"` -> `ACT-05-followup` or tie clarification) across both Gemini-classified and deterministic fallback paths in `backend/src/agents/coordinator.py`, and add a mocked-Gemini parity test in `backend/tests/integration/test_hybrid_memory_and_resolution.py` per `FR-049` (`partial`)
+

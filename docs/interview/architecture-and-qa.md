@@ -51,7 +51,7 @@ Retail store managers spend significant time querying fragmented POS, inventory,
   - *Answer*: Model classification is only a supplementary signal (`FR-053`). Security is enforced deterministically in Python: the classifier has zero tools or SQL access, `security_guard.py` blocks overt overrides/exfiltrations/chat-approvals, malformed-JSON fallbacks still pass through `STORE-001` validation, `PendingAction` requires explicit UI `/approve`, and security audit logs store metadata only without raw prompt text (`CL-20`).
 
 ## 6. Verification Evidence
-- Backend: `pytest` — **130 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
+- Backend: `pytest` — **150 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
 - Live Gemini evaluation (`backend/tests/eval/run_live_eval.py --live --delay 4.0`, `gemini-3.5-flash-lite`): **35/37 (94.6%)** overall accuracy, **0** Insight/Execution confusions, **1253.7 ms** mean latency.
 - Frontend: `npm run build` (`tsc -b && vite build`) and Playwright E2E (`frontend/tests/e2e/web_ui.spec.ts` — **3 passed**).
 

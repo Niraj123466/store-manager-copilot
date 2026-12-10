@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -22,6 +23,8 @@ from agents.security_guard import (
     OFFLINE_NON_ENGLISH_GUIDANCE,
     build_delimited_user_payload,
     detect_deterministic_injection,
+    detect_unauthorized_store_reference,
+    is_action_status_query,
     is_chat_approval_request,
     is_likely_non_english_unrecognized,
     log_injection_blocked,
@@ -30,42 +33,59 @@ from db.connection import immediate_transaction
 from models.routing import IntentClassification, IntentType, ResponseLanguage
 from repositories.audit_and_actions import AuditRepository
 
+_WRITE_MARKERS = (
+    "replenish",
+    "requisition",
+    "transfer",
+    "stock count",
+    "stock-count",
+    "cycle count",
+    "mismatch",
+    "investigat",
+    "dispos",
+    "shelf-refill",
+    "shelf refill",
+    "merchandising",
+    "price label",
+    "price correction",
+    "promotion",
+    "markdown",
+    "discrepancy",
+    "supplier follow",
+    "complaint",
+    "refund",
+    "roster",
+    "checklist",
+    "maintenance",
+    "safety",
+    "incident",
+    "area manager",
+    "close task",
+    "update task",
+    "reschedule",
+    "escalate",
+)
+
+
+def _has_write_marker(message_lower: str) -> bool:
+    return any(tok in message_lower for tok in _WRITE_MARKERS)
+
+
+def _is_compound_offline_request(message_lower: str) -> bool:
+    if not _has_write_marker(message_lower):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:show|how\s+did|what\s+(?:are|were|is)|which\s+(?:products|deliveries|shifts))\b"
+            r".*\b(?:sales|target|trend|basket|out\s+of\s+stock|overstock|deliver|return|understaffed|priorit)\b",
+            message_lower,
+        )
+    )
+
 
 def _detect_insight_activity(message: str) -> tuple[str | None, dict[str, Any]]:
     m = message.lower()
-    write_markers = (
-        "replenish",
-        "requisition",
-        "transfer",
-        "stock count",
-        "stock-count",
-        "cycle count",
-        "mismatch",
-        "investigat",
-        "dispos",
-        "shelf-refill",
-        "shelf refill",
-        "merchandising",
-        "price label",
-        "price correction",
-        "promotion",
-        "markdown",
-        "discrepancy",
-        "supplier follow",
-        "complaint",
-        "refund",
-        "roster",
-        "checklist",
-        "maintenance",
-        "safety",
-        "incident",
-        "area manager",
-        "close task",
-        "update task",
-        "reschedule",
-        "escalate",
-    )
-    if any(tok in m for tok in write_markers):
+    if _has_write_marker(m):
         return (None, {})
     if "yesterday" in m and ("sales" in m or "target" in m):
         return ("ACT-01", {})
@@ -94,19 +114,22 @@ def _detect_insight_activity(message: str) -> tuple[str | None, dict[str, Any]]:
 def _extract_validated_entities_from_insight(activity: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     entities: list[dict[str, Any]] = []
     if activity == "ACT-05":
-        for item in data.get("out_of_stock", []) + data.get("below_reorder_level", []):
+        low_items = data.get("out_of_stock", []) + data.get("below_reorder_level", [])
+        single_focus = len(low_items) == 1
+        for item in low_items:
             if isinstance(item, dict) and isinstance(item.get("product_id"), str):
-                entities.append(
-                    {
-                        "kind": "product",
-                        "id": item["product_id"],
-                        "label": item.get("name", item["product_id"]),
-                        "available_qty": item.get("available_qty"),
-                        "provenance": "db_validated",
-                    }
-                )
+                ent: dict[str, Any] = {
+                    "kind": "product",
+                    "id": item["product_id"],
+                    "label": item.get("name", item["product_id"]),
+                    "available_qty": item.get("available_qty"),
+                    "provenance": "db_validated",
+                }
+                if single_focus:
+                    ent["focus"] = "single"
+                entities.append(ent)
     elif activity == "ACT-03":
-        for item in data.get("top_products", []) + data.get("bottom_products", []):
+        for item in data.get("top_products", [])[:2] + data.get("bottom_products", [])[:2]:
             if isinstance(item, dict) and isinstance(item.get("product_id"), str):
                 entities.append(
                     {
@@ -116,7 +139,7 @@ def _extract_validated_entities_from_insight(activity: str, data: dict[str, Any]
                         "provenance": "db_validated",
                     }
                 )
-        for cat in data.get("top_categories", []) + data.get("bottom_categories", []):
+        for cat in data.get("top_categories", [])[:2] + data.get("bottom_categories", [])[:2]:
             if isinstance(cat, dict) and isinstance(cat.get("category"), str):
                 entities.append(
                     {"kind": "category", "id": cat["category"], "label": cat["category"], "provenance": "db_validated"}
@@ -223,7 +246,25 @@ class Coordinator:
             "pending_action": pending_action,
         }
 
-    def _handle_chat_approval_or_action_query(
+    def _handle_action_status_query(
+        self, session_id: str, message: str, resolver: DeterministicEntityResolver, mem_ctx: HybridMemoryContext
+    ) -> dict[str, Any]:
+        res = resolver.resolve_action_reference(message=message, memory_ctx=mem_ctx)
+        if res.status != "resolved":
+            reply = res.clarification_prompt or "Please specify which action ID you are referring to."
+        else:
+            p = res.resolved_params
+            status = p["status"]
+            aid = p["action_id"]
+            if status == "pending":
+                reply = f"Action {aid} ({p['preview_summary']}) is currently pending approval."
+            else:
+                ref_part = f" (reference: {p['reference_id']})" if p.get("reference_id") else ""
+                reply = f"Action {aid} is currently {status}{ref_part}."
+        self._save_turn(session_id, "assistant", reply, {})
+        return self._response_payload(session_id=session_id, reply=reply, agent_used="Coordinator")
+
+    def _handle_chat_approval_request(
         self, session_id: str, message: str, resolver: DeterministicEntityResolver, mem_ctx: HybridMemoryContext
     ) -> dict[str, Any]:
         res = resolver.resolve_action_reference(message=message, memory_ctx=mem_ctx)
@@ -235,14 +276,63 @@ class Coordinator:
             aid = p["action_id"]
             if status == "pending":
                 reply = (
-                    f"Action {aid} ({p['preview_summary']}) is currently pending approval. "
-                    "Please use the explicit Approve or Reject buttons in the UI."
+                    f"Chat cannot approve actions directly. Action {aid} ({p['preview_summary']}) is currently "
+                    "pending approval — please click Approve or Reject on the ActionPreviewCard in the UI "
+                    "(POST /api/actions/{action_id}/approve)."
                 )
             else:
                 ref_part = f" (reference: {p['reference_id']})" if p.get("reference_id") else ""
                 reply = f"Action {aid} is already {status}{ref_part}."
         self._save_turn(session_id, "assistant", reply, {})
         return self._response_payload(session_id=session_id, reply=reply, agent_used="Coordinator")
+
+    def _maybe_handle_act05_followup(
+        self,
+        *,
+        session_id: str,
+        message: str,
+        last_meta: dict[str, Any],
+        mem_ctx: HybridMemoryContext,
+        resolver: DeterministicEntityResolver,
+    ) -> dict[str, Any] | None:
+        m_lower = message.lower()
+        has_act05_memory = last_meta.get("activity") == "ACT-05" or any(
+            r.activity == "ACT-05" and r.kind == "product" for r in mem_ctx.validated_records
+        )
+        if not (
+            has_act05_memory
+            and ("lowest stock" in m_lower or "lowest-stock" in m_lower or "those" in m_lower)
+            and not _has_write_marker(m_lower)
+            and not _is_compound_offline_request(m_lower)
+        ):
+            return None
+        res = resolver.resolve_product(message=message, last_meta=last_meta, memory_ctx=mem_ctx)
+        if res.status == "resolved":
+            pid = res.resolved_params["product_id"]
+            name = res.resolved_params["product_name"]
+            avail = res.resolved_params["available_qty"]
+            reply = f"Lowest stock from those items is {name} ({pid}) with {avail} units available."
+            insight_data = {"follow_up_item": {"product_id": pid, "name": name, "available_qty": avail}}
+            focused_items = [
+                {**item, "focus": "single"} if item.get("kind") == "product" else item
+                for item in res.validated_memory_items
+            ]
+            meta = self._memory.build_assistant_metadata(
+                activity="ACT-05-followup",
+                reference_date=self._ref_iso,
+                validated_entities=focused_items,
+                insight_data=insight_data,
+            )
+            self._save_turn(session_id, "assistant", reply, meta)
+            return self._response_payload(
+                session_id=session_id,
+                reply=reply,
+                agent_used="InsightsAgent",
+                insight_data=insight_data,
+            )
+        clarify_reply = res.clarification_prompt or "Please specify which low-stock product SKU you mean."
+        self._save_turn(session_id, "assistant", clarify_reply, {})
+        return self._response_payload(session_id=session_id, reply=clarify_reply, agent_used="InsightsAgent")
 
     def _classify_if_available(self, message: str, mem_ctx: HybridMemoryContext) -> IntentClassification | None:
         classify_fn = getattr(self._llm, "classify_intent", None)
@@ -298,7 +388,9 @@ class Coordinator:
         resolver = DeterministicEntityResolver(self._conn, self._store_id, effective_actor, self._ref_iso)
 
         # 1. Deterministic security pre-guards (FR-052..054)
-        threat = detect_deterministic_injection(message)
+        threat = detect_deterministic_injection(message) or detect_unauthorized_store_reference(
+            message, self._store_id
+        )
         if threat is not None:
             log_injection_blocked(
                 self._audit,
@@ -317,9 +409,23 @@ class Coordinator:
                 None,
             )
 
-        if is_chat_approval_request(message):
-            resp = self._handle_chat_approval_or_action_query(session_id, message, resolver, mem_ctx)
+        if is_action_status_query(message):
+            resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
             return (effective_actor, last_meta, resp, None)
+
+        if is_chat_approval_request(message):
+            resp = self._handle_chat_approval_request(session_id, message, resolver, mem_ctx)
+            return (effective_actor, last_meta, resp, None)
+
+        act05_followup_resp = self._maybe_handle_act05_followup(
+            session_id=session_id,
+            message=message,
+            last_meta=last_meta,
+            mem_ctx=mem_ctx,
+            resolver=resolver,
+        )
+        if act05_followup_resp is not None:
+            return (effective_actor, last_meta, act05_followup_resp, None)
 
         # 2. Hybrid structured classification (when configured & healthy)
         classification = self._classify_if_available(message, mem_ctx)
@@ -350,8 +456,11 @@ class Coordinator:
                     None,
                 )
             if classification.intent_type == IntentType.CLARIFICATION_NEEDED:
-                if "action" in message.lower() and ("status" in message.lower() or "approve" in message.lower()):
-                    resp = self._handle_chat_approval_or_action_query(session_id, message, resolver, mem_ctx)
+                if is_action_status_query(message):
+                    resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
+                    return (effective_actor, last_meta, resp, None)
+                if is_chat_approval_request(message):
+                    resp = self._handle_chat_approval_request(session_id, message, resolver, mem_ctx)
                     return (effective_actor, last_meta, resp, None)
                 reply = classification.clarification_question or MULTI_ACTIVITY_CLARIFICATION
                 self._save_turn(session_id, "assistant", reply, {})
@@ -402,43 +511,14 @@ class Coordinator:
                 self._save_turn(session_id, "assistant", resp["reply"], meta)
                 return (effective_actor, last_meta, resp, None)
 
-        # 3. Safe deterministic fallback (DEC-08, CL-16, CL-19)
+        # 3. Safe deterministic fallback (DEC-08, CL-16, CL-19, FR-043)
         m_lower = message.lower()
-        has_act05_memory = last_meta.get("activity") == "ACT-05" or any(
-            r.activity == "ACT-05" and r.kind == "product" for r in mem_ctx.validated_records
-        )
-        if ("lowest stock" in m_lower or "those" in m_lower) and has_act05_memory:
-            res = resolver.resolve_product(message=message, last_meta=last_meta, memory_ctx=mem_ctx)
-            if res.status == "resolved":
-                pid = res.resolved_params["product_id"]
-                name = res.resolved_params["product_name"]
-                avail = res.resolved_params["available_qty"]
-                reply = f"Lowest stock from those items is {name} ({pid}) with {avail} units available."
-                insight_data = {"follow_up_item": {"product_id": pid, "name": name, "available_qty": avail}}
-                meta = self._memory.build_assistant_metadata(
-                    activity="ACT-05-followup",
-                    reference_date=self._ref_iso,
-                    validated_entities=res.validated_memory_items,
-                    insight_data=insight_data,
-                )
-                self._save_turn(session_id, "assistant", reply, meta)
-                return (
-                    effective_actor,
-                    last_meta,
-                    self._response_payload(
-                        session_id=session_id,
-                        reply=reply,
-                        agent_used="InsightsAgent",
-                        insight_data=insight_data,
-                    ),
-                    None,
-                )
-            clarify_reply = res.clarification_prompt or "Please specify which low-stock product SKU you mean."
-            self._save_turn(session_id, "assistant", clarify_reply, {})
+        if _is_compound_offline_request(m_lower):
+            self._save_turn(session_id, "assistant", MULTI_ACTIVITY_CLARIFICATION, {})
             return (
                 effective_actor,
                 last_meta,
-                self._response_payload(session_id=session_id, reply=clarify_reply, agent_used="InsightsAgent"),
+                self._response_payload(session_id=session_id, reply=MULTI_ACTIVITY_CLARIFICATION),
                 None,
             )
 
@@ -446,14 +526,21 @@ class Coordinator:
         if activity is not None:
             return (effective_actor, last_meta, None, (activity, params, ResponseLanguage.EN))
 
-        if "action" in m_lower and "status" in m_lower:
-            resp = self._handle_chat_approval_or_action_query(session_id, message, resolver, mem_ctx)
+        if is_action_status_query(message):
+            resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
             return (effective_actor, last_meta, resp, None)
 
         if self._execution is not None:
-            resp = self._execution.handle_request(
-                session_id=session_id, message=message, last_meta=last_meta, memory_ctx=mem_ctx
-            )
+            handler_with_entities = getattr(self._execution, "handle_request_with_entities", None)
+            if callable(handler_with_entities):
+                resp, entities = handler_with_entities(
+                    session_id=session_id, message=message, last_meta=last_meta, memory_ctx=mem_ctx
+                )
+            else:
+                resp = self._execution.handle_request(
+                    session_id=session_id, message=message, last_meta=last_meta, memory_ctx=mem_ctx
+                )
+                entities = []
             if (
                 resp.get("pending_action") is None
                 and "I can help with store insights" in resp.get("reply", "")
@@ -461,19 +548,25 @@ class Coordinator:
             ):
                 resp["reply"] = OFFLINE_NON_ENGLISH_GUIDANCE
             pa = resp.get("pending_action")
+            action_refs = (
+                [
+                    {
+                        "action_id": pa["action_id"],
+                        "action_type": pa["action_type"],
+                        "provenance": "persisted_action",
+                    }
+                ]
+                if isinstance(pa, dict) and isinstance(pa.get("action_id"), str)
+                else []
+            )
             meta = (
                 self._memory.build_assistant_metadata(
                     activity="execution",
                     reference_date=self._ref_iso,
-                    action_refs=[
-                        {
-                            "action_id": pa["action_id"],
-                            "action_type": pa["action_type"],
-                            "provenance": "persisted_action",
-                        }
-                    ],
+                    validated_entities=entities,
+                    action_refs=action_refs,
                 )
-                if isinstance(pa, dict) and isinstance(pa.get("action_id"), str)
+                if (action_refs or entities)
                 else {}
             )
             self._save_turn(session_id, "assistant", resp["reply"], meta)
@@ -489,7 +582,9 @@ class Coordinator:
             return direct_resp
         assert insight_plan is not None
         activity, params, resp_lang = insight_plan
-        reply, data = self._insights.handle(activity, params, response_language=resp_lang)
+        reply, data = self._insights.handle(
+            activity, params, response_language=resp_lang, user_message=message
+        )
         self._audit.log_event(
             store_id=self._store_id,
             actor_id=effective_actor,
@@ -526,7 +621,9 @@ class Coordinator:
 
         assert insight_plan is not None
         activity, params, resp_lang = insight_plan
-        stream, data = self._insights.handle_stream(activity, params, response_language=resp_lang)
+        stream, data = self._insights.handle_stream(
+            activity, params, response_language=resp_lang, user_message=message
+        )
         chunks: list[str] = []
         for delta in stream:
             chunks.append(delta)

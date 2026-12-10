@@ -25,9 +25,9 @@ class LLMClient(Protocol):
   - `system_instruction`: Static classification rules + activity catalog (`ACT-01`–`ACT-30`) — **never** interpolated with raw user text or conversation history.
   - `contents`: Explicitly delimited untrusted data payload (`<UNTRUSTED_HISTORY>...</UNTRUSTED_HISTORY>` and `<UNTRUSTED_USER_MESSAGE>...</UNTRUSTED_USER_MESSAGE>`).
   - `tools`: Omitted / disabled; `automatic_function_calling` disabled (`disable=True` or omitted without tools).
-  - `response_mime_type="application/json"` + `response_schema=IntentClassification` (validated post-response by Pydantic v2 with `extra="forbid"`).
+  - `response_mime_type="application/json"` + `response_json_schema=IntentClassification.model_json_schema()` (validated post-response by Pydantic v2 with `extra="forbid"`).
 - **Timeout & Retry Contract (`CL-17`, `NFR-003`)**:
-  - Total budget: `5.0s`; per-attempt timeout: `3.0s`.
+  - Total budget: `5.0s`; per-attempt timeout: `3.0s` (`HttpOptions(timeout=timeout_ms, headers={"X-Server-Timeout": ">=10"}, retry_options=HttpRetryOptions(attempts=1))` so client-side timeout stays bounded without triggering Gemini API's minimum 10s server deadline error).
   - `0` retries on timeout, missing/invalid config, malformed JSON, or Pydantic/consistency validation error.
   - Max `1` retry on eligible transient HTTP `429` or `5xx` error only if `remaining_budget >= 1.5s`.
   - Any failure falls back cleanly to deterministic routing (`_detect_insight_activity` + `parse_execution_intent`) or `CL-19` offline non-English guidance.
