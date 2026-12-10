@@ -114,14 +114,29 @@ class DeterministicEntityResolver:
         # 4. Hybrid memory recall across earlier validated turns (including >10 turns back)
         if memory_ctx is not None:
             product_recs = [r for r in memory_ctx.validated_records if r.kind == "product"]
-            if len(product_recs) == 1:
-                return self._verify_product_id(product_recs[0].ref_id, require_inventory_row=require_inventory_row)
-            if len(product_recs) > 1:
-                if any(tok in low_msg for tok in _LOWEST_STOCK_MARKERS):
+            if product_recs:
+                explicit_lowest = any(tok in low_msg for tok in _LOWEST_STOCK_MARKERS)
+                latest_act05_turn = max(
+                    (r.source_turn_id for r in product_recs if r.activity == "ACT-05"),
+                    default=-1,
+                )
+                focused_recs = [
+                    r
+                    for r in product_recs
+                    if r.extra.get("focus") == "single" or r.activity == "ACT-05-followup"
+                ]
+                latest_focus_turn = max((r.source_turn_id for r in focused_recs), default=-1)
+
+                if explicit_lowest and latest_act05_turn != -1:
                     act05_items = [
-                        {"product_id": r.ref_id, "name": r.label, "available_qty": r.extra.get("available_qty", 0)}
+                        {
+                            "product_id": r.ref_id,
+                            "name": r.label,
+                            "available_qty": r.extra.get("available_qty", 0),
+                        }
                         for r in product_recs
-                        if r.activity == "ACT-05"
+                        if r.activity in ("ACT-05", "ACT-05-followup", "execution")
+                        and r.source_turn_id >= latest_act05_turn
                     ]
                     if act05_items:
                         return self._resolve_act05_items(
@@ -129,6 +144,42 @@ class DeterministicEntityResolver:
                             explicit_lowest=True,
                             require_inventory_row=require_inventory_row,
                         )
+
+                if latest_focus_turn >= latest_act05_turn and latest_focus_turn != -1:
+                    newest_focused = [r for r in focused_recs if r.source_turn_id == latest_focus_turn]
+                    if len(newest_focused) == 1:
+                        return self._verify_product_id(
+                            newest_focused[0].ref_id,
+                            require_inventory_row=require_inventory_row,
+                        )
+                    opts = ", ".join(f"{r.label} ({r.ref_id})" for r in newest_focused[:5])
+                    return ResolvedEntitySet(
+                        status="ambiguous",
+                        clarification_prompt=f"Multiple products were discussed ({opts}). Which product SKU should I use?",
+                    )
+
+                if latest_act05_turn != -1:
+                    act05_turn_items = [
+                        {
+                            "product_id": r.ref_id,
+                            "name": r.label,
+                            "available_qty": r.extra.get("available_qty", 0),
+                        }
+                        for r in product_recs
+                        if r.activity == "ACT-05" and r.source_turn_id == latest_act05_turn
+                    ]
+                    if act05_turn_items:
+                        return self._resolve_act05_items(
+                            items=act05_turn_items,
+                            explicit_lowest=False,
+                            require_inventory_row=require_inventory_row,
+                        )
+
+                if len(product_recs) == 1:
+                    return self._verify_product_id(
+                        product_recs[0].ref_id,
+                        require_inventory_row=require_inventory_row,
+                    )
                 opts = ", ".join(f"{r.label} ({r.ref_id})" for r in product_recs[:5])
                 return ResolvedEntitySet(
                     status="ambiguous",
@@ -224,6 +275,13 @@ class DeterministicEntityResolver:
             (self._store_id,),
         ).fetchall()
         hits = [r for r in rows if r["name"].lower() in low]
+        if not hits:
+            base_hits = []
+            for r in rows:
+                base = re.sub(r"\s+\d+(?:\.\d+)?(?:l|ml|g|kg|ct|pk|bags)\b$", "", r["name"].lower()).strip()
+                if base and len(base) >= 3 and re.search(rf"\b{re.escape(base)}\b", low):
+                    base_hits.append(r)
+            hits = base_hits
         if len(hits) == 1:
             return self._verify_product_id(hits[0]["product_id"], require_inventory_row=False)
         if len(hits) > 1:

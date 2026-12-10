@@ -71,3 +71,11 @@ def test_insights_agent_falls_back_to_deterministic_summary_on_tampered_kpi() ->
 
     stream_chunks, _ = agent.handle_stream("ACT-01", {}, response_language=ResponseLanguage.HI)
     assert "".join(stream_chunks).strip() == expected_summary.strip()
+
+
+def test_safe_ntf_notification_ids_allowed_while_numbers_rejected() -> None:
+    tokens = ["2026-12-03"]
+    ok = verify_and_reinsert("Notification NTF-1234ABCD sent on [[NUM_0]].", tokens)
+    assert ok == "Notification NTF-1234ABCD sent on 2026-12-03."
+    bad = verify_and_reinsert("Notification NTF-1234ABCD sent on [[NUM_0]] with 9999.", tokens)
+    assert bad is None

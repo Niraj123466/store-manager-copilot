@@ -13,31 +13,32 @@ def calc_sales_vs_target(
     reference_date: date,
     transactions: list[dict[str, Any]],
     targets: dict[str, float],
+    target_date: str | None = None,
 ) -> dict[str, Any]:
-    """FR-001 (Activity 01): Yesterday's Net Sales vs. Target (CL-08, CL-09)."""
-    yesterday = (reference_date - timedelta(days=1)).isoformat()
-    day_txs = [t for t in transactions if t["tx_date"] == yesterday]
+    """FR-001 (Activity 01): Yesterday's (or explicit date's) Net Sales vs. Target (CL-08, CL-09)."""
+    query_date = target_date or (reference_date - timedelta(days=1)).isoformat()
+    day_txs = [t for t in transactions if t["tx_date"] == query_date]
     if not day_txs:
         return {
-            "date": yesterday,
+            "date": query_date,
             "data_complete": False,
-            "disclosure": f"No POS transactions found for {yesterday}; missing data is not treated as zero.",
+            "disclosure": f"No POS transactions found for {query_date}; missing data is not treated as zero.",
             "gross_sales": None,
             "returns": None,
             "net_sales": None,
-            "target": targets.get(yesterday),
+            "target": targets.get(query_date),
             "variance_amount": None,
             "variance_pct": None,
         }
     gross = round(sum(float(t["amount"]) for t in day_txs if t["tx_type"] == "purchase"), 2)
     returns = round(sum(float(t["amount"]) for t in day_txs if t["tx_type"] == "return"), 2)
     net = round(gross - returns, 2)
-    target = targets.get(yesterday)
+    target = targets.get(query_date)
     if target is None:
         return {
-            "date": yesterday,
+            "date": query_date,
             "data_complete": False,
-            "disclosure": f"Daily sales target is missing for {yesterday}.",
+            "disclosure": f"Daily sales target is missing for {query_date}.",
             "gross_sales": gross,
             "returns": returns,
             "net_sales": net,
@@ -48,7 +49,7 @@ def calc_sales_vs_target(
     var_amt = round(net - target, 2)
     var_pct = round((var_amt / target) * 100, 2) if target > 0 else None
     return {
-        "date": yesterday,
+        "date": query_date,
         "data_complete": True,
         "gross_sales": gross,
         "returns": returns,

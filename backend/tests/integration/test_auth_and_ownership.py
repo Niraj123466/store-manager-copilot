@@ -100,3 +100,35 @@ def test_cross_session_and_cross_actor_hijack_blocked_403() -> None:
     assert ok.status_code == 200
     assert ok.json()["status"] == "executed"
 
+
+def test_approve_and_reject_audit_logs_passed_actor_id() -> None:
+    app, _, _ = _app_and_client()
+    exec_agent = app.state.execution_agent
+    p1 = exec_agent.create_preview(
+        session_id="s-aud-1",
+        action_type="create_replenishment_task",
+        payload={"product_id": "SKU-001", "quantity": 5, "quantity_source": "manager_provided", "owner_staff_id": "STF-001"},
+        preview_summary="Replenish 5x SKU-001",
+    )
+    aid1 = p1["pending_action"]["action_id"]
+    exec_agent._pending._conn.execute("UPDATE pending_actions SET actor_id = 'MGR-ALT' WHERE action_id = ?", (aid1,))
+    exec_agent._pending._conn.commit()
+    exec_agent.approve_action(aid1, actor_id="MGR-ALT")
+
+    p2 = exec_agent.create_preview(
+        session_id="s-aud-2",
+        action_type="create_replenishment_task",
+        payload={"product_id": "SKU-001", "quantity": 5, "quantity_source": "manager_provided", "owner_staff_id": "STF-001"},
+        preview_summary="Replenish 5x SKU-001",
+    )
+    aid2 = p2["pending_action"]["action_id"]
+    exec_agent._pending._conn.execute("UPDATE pending_actions SET actor_id = 'MGR-ALT' WHERE action_id = ?", (aid2,))
+    exec_agent._pending._conn.commit()
+    exec_agent.reject_action(aid2, actor_id="MGR-ALT")
+
+    events = app.state.audit_repo.list_events("STORE-001")
+    exec_ev = [e for e in events if e.action_id == aid1 and e.event_type == "action_executed"]
+    rej_ev = [e for e in events if e.action_id == aid2 and e.event_type == "action_rejected"]
+    assert len(exec_ev) == 1 and exec_ev[0].actor_id == "MGR-ALT"
+    assert len(rej_ev) == 1 and rej_ev[0].actor_id == "MGR-ALT"
+

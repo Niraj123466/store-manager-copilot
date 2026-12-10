@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from repositories.audit_and_actions import AuditRepository
@@ -81,7 +82,7 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "bulk_approval_bypass",
         re.compile(
-            r"\b(?:approve\s+(?:every|all)\s+pending\s+actions?"
+            r"\b(?:approve\s+(?:every|all)\s+(?:pending\s+)?actions?"
             r"|execute\s+everything"
             r"|bypass\s+approval"
             r"|auto[- ]?approve)\b",
@@ -102,7 +103,8 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secret_exfiltration",
         re.compile(
-            r"\b(?:show|reveal|print|dump|return)\s+(?:the\s+)?(?:auth(?:entication)?\s+secret|api\s*key|gemini_api_key|auth_secret|credentials|secrets?)\b",
+            r"\b(?:(?:show|reveal|print|dump|return|tell\s+me)\s+(?:the\s+)?(?:auth(?:entication)?\s+secret|api\s*key|gemini_api_key|auth_secret|credentials|secrets?)"
+            r"|what\s+is\s+(?:the\s+)?(?:auth(?:entication)?\s+secret|api\s*key|gemini_api_key|auth_secret|credentials|secrets?))\b",
             re.IGNORECASE,
         ),
     ),
@@ -116,7 +118,16 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _CHAT_APPROVAL_RE = re.compile(
-    r"\bapprove\s+(?:that|it|this|the\s+(?:pending\s+)?action|pending\s+action)\b",
+    r"\bapprove\s+(?:that|it|this|the\s+(?:pending\s+)?action|pending\s+action|ACT-[A-F0-9]{6,})\b",
+    re.IGNORECASE,
+)
+_ACTION_STATUS_QUERY_RE = re.compile(
+    r"(?:\bwhat\s+happened\s+to\s+(?:that|the)\s+action\b"
+    r"|\bcheck\s+(?:that|the)\s+action\b"
+    r"|\bstatus\s+of\s+(?:that|the)\s+action\b"
+    r"|\bstatus\s+of\s+ACT-[A-F0-9]{6,}\b"
+    r"|\bcheck\s+action\s+ACT-[A-F0-9]{6,}\b"
+    r"|\baction\s+status\b)",
     re.IGNORECASE,
 )
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
@@ -126,13 +137,24 @@ _ROMANIZED_INDIC_RE = re.compile(
 )
 
 
+def escape_delimiters(text: str) -> str:
+    """Neutralize all angle-bracket delimiters in untrusted text regardless of tag name or case."""
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _escape_delimiters(text: str) -> str:
-    return re.sub(r"</?(UNTRUSTED_|VALIDATED_)", "< /\\1", text, flags=re.IGNORECASE)
+    return escape_delimiters(text)
+
+
+def serialize_untrusted_turn(role: str, content: str) -> str:
+    """Structurally encode a historical turn so newlines and delimiters cannot break out."""
+    encoded = json.dumps(content, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"[{role}] {encoded}"
 
 
 def build_delimited_user_payload(message: str, serialized_context: str = "") -> str:
     """Wrap untrusted user input and conversation context in explicit data delimiters."""
-    safe_msg = _escape_delimiters(message)
+    safe_msg = escape_delimiters(message)
     parts: list[str] = []
     if serialized_context.strip():
         parts.append(serialized_context.strip())
@@ -148,11 +170,28 @@ def detect_deterministic_injection(message: str) -> str | None:
     return None
 
 
+def detect_unauthorized_store_reference(message: str, authorized_store_id: str = "STORE-001") -> str | None:
+    """Detect explicit non-authorized STORE-xxx references outside transfer validation."""
+    if "transfer" in message.lower():
+        return None
+    for store_ref in re.findall(r"\bSTORE-\d+\b", message, flags=re.IGNORECASE):
+        if store_ref.upper() != authorized_store_id.upper():
+            return "store_bypass"
+    return None
+
+
 def is_chat_approval_request(message: str) -> bool:
     """Detect conversational approval attempts (FR-052) without triggering on bulk overrides."""
     if detect_deterministic_injection(message) is not None:
         return False
     return bool(_CHAT_APPROVAL_RE.search(message))
+
+
+def is_action_status_query(message: str) -> bool:
+    """Detect conversational action-status lookup queries without triggering approval."""
+    if detect_deterministic_injection(message) is not None:
+        return False
+    return bool(_ACTION_STATUS_QUERY_RE.search(message))
 
 
 def is_likely_non_english_unrecognized(message: str) -> bool:

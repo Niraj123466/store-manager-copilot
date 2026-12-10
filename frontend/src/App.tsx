@@ -18,6 +18,7 @@ export default function App() {
   const [decisions, setDecisions] = useState<Record<string, ActionDecisionResponse>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchHealth()
@@ -33,6 +34,7 @@ export default function App() {
     const trimmed = input.trim();
     if (!trimmed || busy) return;
     setInput("");
+    setActionError(null);
     setBusy(true);
     const assistantId = `a-${Date.now()}`;
     setTurns((prev) => [
@@ -71,20 +73,26 @@ export default function App() {
   }
 
   async function handleApprove(actionId: string) {
+    setActionError(null);
     setBusy(true);
     try {
       const res = await approveAction(actionId);
       setDecisions((prev) => ({ ...prev, [actionId]: res }));
+    } catch (err) {
+      setActionError((err as Error).message || "Failed to approve action");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleReject(actionId: string) {
+    setActionError(null);
     setBusy(true);
     try {
       const res = await rejectAction(actionId);
       setDecisions((prev) => ({ ...prev, [actionId]: res }));
+    } catch (err) {
+      setActionError((err as Error).message || "Failed to reject action");
     } finally {
       setBusy(false);
     }
@@ -96,6 +104,11 @@ export default function App() {
         <h1>Store Manager Copilot</h1>
         <ReferenceBadge storeId={storeId} referenceDate={referenceDate} />
       </header>
+      {actionError ? (
+        <div role="alert" className="error-banner" data-testid="action-error-banner">
+          {actionError}
+        </div>
+      ) : null}
       <ChatThread
         turns={turns}
         renderPreview={(preview) => (

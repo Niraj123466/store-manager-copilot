@@ -118,3 +118,105 @@ def test_invalid_sku_staff_and_action_context_isolation() -> None:
     assert live.resolved_params["status"] == "executed"
     assert live.resolved_params["reference_id"] == "TSK-555"
 
+
+def test_act05_narrowing_precedence_and_superseding_selection() -> None:
+    res, conn = _resolver()
+    # Turn 1: multi-product ACT-05 (SKU-001 qty 0, SKU-002 qty 8, SKU-003 qty 10)
+    # Turn 2: ACT-05-followup narrowed to SKU-001
+    # Turns 3-5: unrelated turns (including ACT-03 multi-product list)
+    ctx_narrowed = HybridMemoryContext(
+        validated_records=[
+            ValidatedMemoryRecord(
+                kind="product",
+                ref_id="SKU-004",
+                label="Bananas 1kg",
+                provenance="db_validated",
+                source_turn_id=4,
+                activity="ACT-03",
+            ),
+            ValidatedMemoryRecord(
+                kind="product",
+                ref_id="SKU-001",
+                label="Whole Milk 1L",
+                provenance="db_validated",
+                source_turn_id=2,
+                activity="ACT-05-followup",
+                extra={"focus": "single", "available_qty": 0},
+            ),
+            ValidatedMemoryRecord(
+                kind="product",
+                ref_id="SKU-002",
+                label="Sourdough Bread 500g",
+                provenance="db_validated",
+                source_turn_id=1,
+                activity="ACT-05",
+                extra={"available_qty": 8},
+            ),
+        ]
+    )
+    r_that = res.resolve_product(message="Replenish that product", memory_ctx=ctx_narrowed)
+    assert r_that.status == "resolved"
+    assert r_that.resolved_params["product_id"] == "SKU-001"
+
+    r_low = res.resolve_product(message="Replenish the lowest-stock product", memory_ctx=ctx_narrowed)
+    assert r_low.status == "resolved"
+    assert r_low.resolved_params["product_id"] == "SKU-001"
+
+    # Newer explicit product selection (turn 5) supersedes older narrowed selection (turn 2)
+    ctx_superseded = HybridMemoryContext(
+        validated_records=[
+            ValidatedMemoryRecord(
+                kind="product",
+                ref_id="SKU-002",
+                label="Sourdough Bread 500g",
+                provenance="db_validated",
+                source_turn_id=5,
+                activity="execution",
+                extra={"focus": "single"},
+            ),
+            *ctx_narrowed.validated_records,
+        ]
+    )
+    r_super = res.resolve_product(message="Replenish that product", memory_ctx=ctx_superseded)
+    assert r_super.status == "resolved"
+    assert r_super.resolved_params["product_id"] == "SKU-002"
+
+    # If newest selected product becomes inactive, NEVER fall back to older SKU-001
+    conn.execute("UPDATE products SET is_active = 0 WHERE product_id = 'SKU-002'")
+    r_inactive = res.resolve_product(message="Replenish that product", memory_ctx=ctx_superseded)
+    assert r_inactive.status == "invalid"
+
+
+def test_action_status_live_db_and_ambiguity_clarification() -> None:
+    res, conn = _resolver()
+    pa_repo = PendingActionRepository(conn)
+    pa1 = pa_repo.create_pending(
+        store_id="STORE-001",
+        actor_id="MGR-001",
+        action_type="create_replenishment_task",
+        payload={"product_id": "SKU-001", "quantity": 10},
+        preview_summary="Replenish 10x SKU-001",
+    )
+    pa2 = pa_repo.create_pending(
+        store_id="STORE-001",
+        actor_id="MGR-001",
+        action_type="create_replenishment_task",
+        payload={"product_id": "SKU-002", "quantity": 5},
+        preview_summary="Replenish 5x SKU-002",
+    )
+    ctx_two = HybridMemoryContext(
+        validated_records=[
+            ValidatedMemoryRecord(kind="action", ref_id=pa1.action_id, label="a1", provenance="persisted_action", source_turn_id=1),
+            ValidatedMemoryRecord(kind="action", ref_id=pa2.action_id, label="a2", provenance="persisted_action", source_turn_id=2),
+        ]
+    )
+    amb = res.resolve_action_reference(message="Check that action", memory_ctx=ctx_two)
+    assert amb.status == "ambiguous"
+    assert pa1.action_id in (amb.clarification_prompt or "")
+    assert pa2.action_id in (amb.clarification_prompt or "")
+
+    explicit = res.resolve_action_reference(message=f"Status of {pa2.action_id}", memory_ctx=ctx_two)
+    assert explicit.status == "resolved"
+    assert explicit.resolved_params["action_id"] == pa2.action_id
+    assert explicit.resolved_params["status"] == "pending"
+

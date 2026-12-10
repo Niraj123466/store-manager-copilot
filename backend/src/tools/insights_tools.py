@@ -20,11 +20,11 @@ class InsightsToolkit:
         self._store_id = store_id
         self._ref = reference_date
 
-    def get_sales_vs_target(self) -> dict[str, Any]:
-        yest = (self._ref - timedelta(days=1)).isoformat()
-        txs = self._repo.get_pos_transactions(self._store_id, yest, yest)
-        targets = self._repo.get_sales_targets(self._store_id, yest, yest)
-        return calc.calc_sales_vs_target(self._ref, txs, targets)
+    def get_sales_vs_target(self, target_date: str | None = None) -> dict[str, Any]:
+        q_date = target_date or (self._ref - timedelta(days=1)).isoformat()
+        txs = self._repo.get_pos_transactions(self._store_id, q_date, q_date)
+        targets = self._repo.get_sales_targets(self._store_id, q_date, q_date)
+        return calc.calc_sales_vs_target(self._ref, txs, targets, target_date=q_date)
 
     def get_sales_trend_7d(self) -> dict[str, Any]:
         start = (self._ref - timedelta(days=7)).isoformat()

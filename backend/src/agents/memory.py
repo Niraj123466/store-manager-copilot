@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from agents.security_guard import escape_delimiters, serialize_untrusted_turn
 from config import (
     MEMORY_INACTIVITY_TTL_HOURS,
     MEMORY_LOOKBACK_TURNS_LIMIT,
@@ -153,7 +154,7 @@ class HybridMemoryStore:
         ).fetchall()
 
         records: list[ValidatedMemoryRecord] = []
-        seen: set[tuple[str, str]] = set()
+        idx_by_key: dict[tuple[str, str], int] = {}
 
         for row in rows:
             turn_id = int(row["turn_id"])
@@ -180,27 +181,32 @@ class HybridMemoryStore:
                     if prov not in _TRUSTED_PROVENANCE or not isinstance(kind, str) or not isinstance(ref_id, str):
                         continue
                     key = (kind, ref_id)
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     extra = {
                         k: v
                         for k, v in item.items()
                         if k not in {"kind", "id", "label", "provenance"}
                     }
-                    records.append(
-                        ValidatedMemoryRecord(
-                            kind=kind,
-                            ref_id=ref_id,
-                            label=str(label),
-                            provenance=str(prov),
-                            source_turn_id=turn_id,
-                            activity=activity,
-                            reference_date=ref_date,
-                            reporting_period=period,
-                            extra=extra,
-                        )
+                    rec = ValidatedMemoryRecord(
+                        kind=kind,
+                        ref_id=ref_id,
+                        label=str(label),
+                        provenance=str(prov),
+                        source_turn_id=turn_id,
+                        activity=activity,
+                        reference_date=ref_date,
+                        reporting_period=period,
+                        extra=extra,
                     )
+                    if key in idx_by_key:
+                        existing_idx = idx_by_key[key]
+                        existing = records[existing_idx]
+                        if existing.activity == "ACT-03" and (
+                            extra.get("focus") == "single" or activity in ("ACT-05", "ACT-05-followup")
+                        ):
+                            records[existing_idx] = rec
+                        continue
+                    idx_by_key[key] = len(records)
+                    records.append(rec)
                     if len(records) >= self._max_records:
                         return (records, False)
 
@@ -215,9 +221,9 @@ class HybridMemoryStore:
                     if prov != "persisted_action" or not isinstance(aid, str):
                         continue
                     key = ("action", aid)
-                    if key in seen:
+                    if key in idx_by_key:
                         continue
-                    seen.add(key)
+                    idx_by_key[key] = len(records)
                     records.append(
                         ValidatedMemoryRecord(
                             kind="action",
@@ -254,8 +260,9 @@ class HybridMemoryStore:
             for rec in ctx.validated_records:
                 date_info = f" ref_date={rec.reference_date}" if rec.reference_date else ""
                 act_info = f" activity={rec.activity}" if rec.activity else ""
+                safe_label = escape_delimiters(rec.label)
                 mem_lines.append(
-                    f"- [{rec.provenance}] {rec.kind}:{rec.ref_id} ({rec.label}){act_info}{date_info} turn={rec.source_turn_id}"
+                    f"- [{rec.provenance}] {rec.kind}:{rec.ref_id} ({safe_label}){act_info}{date_info} turn={rec.source_turn_id}"
                 )
             mem_lines.append("</VALIDATED_SESSION_MEMORY>")
             sections.append("\n".join(mem_lines))
@@ -263,7 +270,7 @@ class HybridMemoryStore:
         if ctx.recent_turns:
             turn_lines = ["<UNTRUSTED_RECENT_TURNS>"]
             for turn in ctx.recent_turns:
-                turn_lines.append(f"[{turn.role}] {turn.content}")
+                turn_lines.append(serialize_untrusted_turn(turn.role, turn.content))
             turn_lines.append("</UNTRUSTED_RECENT_TURNS>")
             sections.append("\n".join(turn_lines))
 
@@ -277,7 +284,7 @@ class HybridMemoryStore:
         while turns_kept:
             turn_lines = ["<UNTRUSTED_RECENT_TURNS>"]
             for turn in turns_kept:
-                turn_lines.append(f"[{turn.role}] {turn.content}")
+                turn_lines.append(serialize_untrusted_turn(turn.role, turn.content))
             turn_lines.append("</UNTRUSTED_RECENT_TURNS>")
             turn_block = "\n".join(turn_lines)
             candidate = f"{mem_block}\n\n{turn_block}" if mem_block else turn_block

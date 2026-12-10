@@ -145,10 +145,11 @@ def _resolve_staff(
     conn: sqlite3.Connection,
     store_id: str,
     message: str,
+    ref_iso: str,
     memory_ctx: HybridMemoryContext | None = None,
 ) -> tuple[str | None, str | None, str | None]:
     """Return (staff_id, staff_name, clarification_prompt)."""
-    resolver = DeterministicEntityResolver(conn, store_id, TRUSTED_ACTOR_ID, date.today().isoformat())
+    resolver = DeterministicEntityResolver(conn, store_id, TRUSTED_ACTOR_ID, ref_iso)
     explicit = _extract_id(r"\bSTF-\d+\b", message)
     if explicit:
         res = resolver.resolve_staff(staff_ref=explicit)
@@ -168,6 +169,7 @@ def _resolve_sku(
     conn: sqlite3.Connection,
     store_id: str,
     message: str,
+    ref_iso: str,
     last_meta: dict[str, Any],
     memory_ctx: HybridMemoryContext | None = None,
 ) -> tuple[str | None, str | None]:
@@ -175,7 +177,7 @@ def _resolve_sku(
     explicit = _extract_id(r"\bSKU-\d+\b", message)
     if explicit:
         return explicit, None
-    resolver = DeterministicEntityResolver(conn, store_id, TRUSTED_ACTOR_ID, date.today().isoformat())
+    resolver = DeterministicEntityResolver(conn, store_id, TRUSTED_ACTOR_ID, ref_iso)
     res = resolver.resolve_product(
         message=message,
         last_meta=last_meta,
@@ -183,7 +185,7 @@ def _resolve_sku(
     )
     if res.status == "resolved":
         return res.resolved_params["product_id"], None
-    if res.status == "ambiguous":
+    if res.status in ("ambiguous", "invalid"):
         return None, res.clarification_prompt
     return None, None
 
@@ -210,8 +212,8 @@ def parse_execution_intent(
 ) -> tuple[str, dict[str, Any], str] | str | None:
     """Return (action_type, validated_payload, preview_summary), a clarification string, or None."""
     low = message.lower()
-    sku, sku_clarify = _resolve_sku(conn, store_id, message, last_meta, memory_ctx=memory_ctx)
-    staff_id, staff_name, staff_clarify = _resolve_staff(conn, store_id, message, memory_ctx=memory_ctx)
+    sku, sku_clarify = _resolve_sku(conn, store_id, message, ref_iso, last_meta, memory_ctx=memory_ctx)
+    staff_id, staff_name, staff_clarify = _resolve_staff(conn, store_id, message, ref_iso, memory_ctx=memory_ctx)
     ints = _extract_ints(message)
     floats = _extract_floats(message)
     del_id = _extract_id(r"\bDEL-\d+\b", message)
@@ -309,6 +311,8 @@ def parse_execution_intent(
 
     # 15. Stock investigation
     if "mismatch" in low or "investigation" in low or "investigate" in low:
+        if sku_clarify:
+            return sku_clarify
         if not sku:
             return "Which product SKU has a stock mismatch to investigate?"
         if not _product_exists(conn, sku):
@@ -320,6 +324,8 @@ def parse_execution_intent(
 
     # 22. Customer complaint (check before "damaged" disposal keyword)
     if "complaint" in low:
+        if staff_clarify:
+            return staff_clarify
         owner = staff_id or "STF-003"
         prio = _extract_priority(message)
         payload = CustomerComplaintInput(description=message.strip(), owner_staff_id=owner, priority=prio).model_dump(mode="json")
@@ -327,6 +333,8 @@ def parse_execution_intent(
 
     # 16. Disposal request
     if "dispos" in low or "damaged" in low or "expired" in low:
+        if sku_clarify:
+            return sku_clarify
         if not sku:
             return "Which product SKU needs a disposal request?"
         if not _product_exists(conn, sku):
@@ -341,6 +349,10 @@ def parse_execution_intent(
 
     # 17. Merchandising / shelf-refilling
     if "shelf-refill" in low or "shelf refill" in low or "merchandising" in low or "facing" in low:
+        if sku_clarify:
+            return sku_clarify
+        if staff_clarify:
+            return staff_clarify
         if not sku:
             return "Which product SKU is the merchandising task for?"
         if not _product_exists(conn, sku):
@@ -351,6 +363,8 @@ def parse_execution_intent(
 
     # 18. Price label correction
     if "price label" in low or "price correction" in low or "shelf price" in low:
+        if sku_clarify:
+            return sku_clarify
         if not sku:
             return "Which product SKU has an incorrect shelf price label?"
         if not _product_exists(conn, sku):
@@ -362,6 +376,8 @@ def parse_execution_intent(
 
     # 19. Promotion / markdown
     if "promotion" in low or "markdown" in low or "discount" in low:
+        if sku_clarify:
+            return sku_clarify
         if not sku:
             return "Which product SKU is this promotion/markdown request for?"
         if not _product_exists(conn, sku):
@@ -371,6 +387,8 @@ def parse_execution_intent(
 
     # 21. Goods-receipt discrepancy (check before 20 so DEL-xxx discrepancy routes here)
     if "discrepancy" in low or "goods receipt" in low or "goods-receipt" in low:
+        if sku_clarify:
+            return sku_clarify
         if not del_id or not sku or len(ints) < 2:
             return "Please provide delivery ID (DEL-xxx), product SKU (SKU-xxx), expected qty, and received qty."
         if not _delivery_exists(conn, store_id, del_id):
@@ -393,6 +411,8 @@ def parse_execution_intent(
 
     # 23. Refund / return approval
     if "refund" in low or "return approval" in low:
+        if sku_clarify:
+            return sku_clarify
         if not tx_id or not sku or not floats:
             return "Please provide transaction ID (TX-xxx), product SKU (SKU-xxx), and refund amount."
         if not _transaction_exists(conn, store_id, tx_id):
@@ -406,6 +426,8 @@ def parse_execution_intent(
 
     # 24. Roster change / shift coverage
     if "roster" in low or "shift coverage" in low or "swap shift" in low:
+        if staff_clarify:
+            return staff_clarify
         if not staff_id:
             return "Which staff member (name or STF-xxx) is the roster change request for?"
         payload = RosterChangeInput(staff_id=staff_id, shift_date=due or ref_iso, requested_change=message.strip()).model_dump(mode="json")
@@ -413,6 +435,8 @@ def parse_execution_intent(
 
     # 25. Opening / closing checklist
     if "checklist" in low:
+        if staff_clarify:
+            return staff_clarify
         ctype = "closing" if "closing" in low else "opening"
         owner = staff_id or "STF-003"
         payload = ShiftChecklistInput(checklist_type=ctype, owner_staff_id=owner, shift_date=due or ref_iso).model_dump(mode="json")
@@ -442,6 +466,8 @@ def parse_execution_intent(
 
     # 27. Safety / housekeeping incident
     if "safety" in low or "housekeeping" in low or "spill" in low or "incident" in low:
+        if staff_clarify:
+            return staff_clarify
         owner = staff_id or "STF-007"
         payload = SafetyIncidentInput(description=message.strip(), owner_staff_id=owner, location_detail="Sales floor").model_dump(mode="json")
         return ("log_safety_incident", payload, f"Log safety/housekeeping incident assigned to {staff_name or owner}")
@@ -452,6 +478,90 @@ def parse_execution_intent(
         return ("send_area_manager_summary", payload, "Send mock daily performance summary to Area Manager")
 
     return None
+
+
+def _collect_db_validated_entities(
+    conn: sqlite3.Connection, store_id: str, payload: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Collect strictly DB-validated entity records from a validated execution payload."""
+    entities: list[dict[str, Any]] = []
+    pid = payload.get("product_id")
+    if isinstance(pid, str):
+        row = conn.execute(
+            "SELECT product_id, name, category FROM products WHERE product_id = ? AND is_active = 1",
+            (pid,),
+        ).fetchone()
+        if row is not None:
+            entities.append(
+                {
+                    "kind": "product",
+                    "id": row["product_id"],
+                    "label": row["name"],
+                    "category": row["category"],
+                    "focus": "single",
+                    "provenance": "db_validated",
+                }
+            )
+    sid = payload.get("owner_staff_id") or payload.get("staff_id")
+    if isinstance(sid, str):
+        srow = conn.execute(
+            "SELECT staff_id, name FROM staff_members WHERE staff_id = ? AND store_id = ?",
+            (sid, store_id),
+        ).fetchone()
+        if srow is not None:
+            entities.append(
+                {"kind": "staff", "id": srow["staff_id"], "label": srow["name"], "provenance": "db_validated"}
+            )
+    did = payload.get("delivery_id")
+    if isinstance(did, str):
+        drow = conn.execute(
+            "SELECT delivery_id, supplier_name FROM expected_deliveries WHERE delivery_id = ? AND store_id = ?",
+            (did, store_id),
+        ).fetchone()
+        if drow is not None:
+            entities.append(
+                {
+                    "kind": "delivery",
+                    "id": drow["delivery_id"],
+                    "label": f"{drow['delivery_id']} ({drow['supplier_name']})",
+                    "provenance": "db_validated",
+                }
+            )
+    tid = payload.get("task_id")
+    if isinstance(tid, str):
+        trow = conn.execute(
+            "SELECT task_id, title FROM tasks_and_tickets WHERE task_id = ? AND store_id = ?",
+            (tid, store_id),
+        ).fetchone()
+        if trow is not None:
+            entities.append(
+                {"kind": "task", "id": trow["task_id"], "label": trow["title"], "provenance": "db_validated"}
+            )
+    return entities
+
+
+def parse_execution_intent_with_entities(
+    *,
+    conn: sqlite3.Connection,
+    store_id: str,
+    ref_iso: str,
+    message: str,
+    last_meta: dict[str, Any],
+    memory_ctx: HybridMemoryContext | None = None,
+) -> tuple[tuple[str, dict[str, Any], str] | str | None, list[dict[str, Any]]]:
+    """Parse execution intent and return DB-validated entities for hybrid memory persistence."""
+    parsed = parse_execution_intent(
+        conn=conn,
+        store_id=store_id,
+        ref_iso=ref_iso,
+        message=message,
+        last_meta=last_meta,
+        memory_ctx=memory_ctx,
+    )
+    if isinstance(parsed, tuple):
+        _, payload, _ = parsed
+        return parsed, _collect_db_validated_entities(conn, store_id, payload)
+    return parsed, []
 
 
 def _verified_int_from_message(candidate: int | None, message: str) -> int | None:
@@ -544,7 +654,11 @@ def build_execution_from_classification(
         )
         if res.status != "resolved":
             return None, {}, res.clarification_prompt or "Which product SKU is this for?"
-        validated_entities.extend(res.validated_memory_items)
+        for item in res.validated_memory_items:
+            if item.get("kind") == "product":
+                validated_entities.append({**item, "focus": "single"})
+            else:
+                validated_entities.append(item)
         return res.resolved_params["product_id"], res.resolved_params, None
 
     def _resolve_emp(default_id: str | None = None) -> tuple[str | None, str | None, str | None]:
