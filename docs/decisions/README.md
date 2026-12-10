@@ -134,3 +134,14 @@
 - **Verification:** `backend/tests/unit/test_security_guard.py`, `backend/tests/unit/test_placeholder_guard.py`, `backend/tests/integration/test_hybrid_routing_and_security.py`.
 - **Status:** APPROVED & IMPLEMENTED
 
+---
+
+## DEC-12: Dual-Channel Request Observability (Terminal Summaries + Rotating JSONL)
+
+- **Date:** 2026-12-10
+- **Context & Requirements:** Needed end-to-end request tracing, per-stage duration metrics (`classify_ms`, `memory_load_ms`, `security_guard_ms`, `insight_tool_ms`, `llm_generate_ms`, `execution_ms`), SSE streaming latency (`ttft_ms` + completion `total_ms`), and error/fallback diagnostics without polluting SQLite `audit_logs`, adding external runtime dependencies, or leaking secrets/`prompt_injection` payloads (`CL-20`, `NFR-001`, `NFR-004`).
+- **Alternatives Considered:** (A) Zero-dependency Python stdlib `logging` + `contextvars` + dual handlers (`TerminalSummaryFormatter` on `stdout` + `RotatingFileHandler` `JsonLineFormatter` writing `logs/store_copilot.jsonl`); (B) `structlog` third-party library; (C) OpenTelemetry SDK + local collector/Jaeger.
+- **Selected Approach & Rationale:** Option A avoids extra dependencies, attaches `request_id`/`session_id`/`actor_id` automatically across FastAPI sync threads, SSE generators, and existing `logging.getLogger(__name__)` calls, separates high-volume telemetry from SQLite business audit records, and strips credentials/CRLF/blocked injection payloads via `observability.py`.
+- **Verification:** `backend/tests/unit/test_observability.py` (`X-Request-ID` propagation, SSE `ttft_ms`/`total_ms`, stage timings, secret + `CL-20` redaction).
+- **Status:** APPROVED & IMPLEMENTED
+

@@ -25,8 +25,9 @@ Retail store managers spend significant time querying fragmented POS, inventory,
    - **Runtime Approval Gate**: Only authenticated `POST /api/actions/{action_id}/approve` by the owning actor executes the tool. `PendingActionRepository.claim_for_execution` runs an atomic `BEGIN IMMEDIATE` transition `pending -> approved` under `LockedConnection`.
    - Terminal states (`executed`, `rejected`, `failed`) are idempotent on repeat calls. An interrupted `approved` action returns `409 Conflict` (`PLAN-01`) to prevent duplicate side effects.
    - `POST /api/actions/{action_id}/reject` transitions `pending -> rejected` without mutating business tables.
-5. **Audit Trail (`AuditRepository`)**:
+5. **Audit Trail (`AuditRepository`) & Dual-Channel Request Observability (`DEC-12`)**:
    - Append-only `audit_logs` records every preview, approval/rejection, tool call, and failure with secret redaction.
+   - `observability.py` propagates per-request `X-Request-ID` (`ContextVar` + thread-safe `RequestTrace`) across sync/SSE routes and emits concise terminal request summaries plus detailed rotating JSONL logs (`logs/store_copilot.jsonl`) with per-stage latencies (`classify_ms`, `memory_load_ms`, `security_guard_ms`, `insight_tool_ms`, `llm_generate_ms`, `execution_ms`), SSE `ttft_ms`, Gemini token usage, and `CL-20`/credential redaction.
 
 ## 3. Key Trade-offs & Design Choices
 - **Explicit Orchestration vs Agent Framework**: Easy to audit, zero hidden loops, deterministic offline testing without `GEMINI_API_KEY`.
@@ -51,7 +52,7 @@ Retail store managers spend significant time querying fragmented POS, inventory,
   - *Answer*: Model classification is only a supplementary signal (`FR-053`). Security is enforced deterministically in Python: the classifier has zero tools or SQL access, `security_guard.py` blocks overt overrides/exfiltrations/chat-approvals, malformed-JSON fallbacks still pass through `STORE-001` validation, `PendingAction` requires explicit UI `/approve`, and security audit logs store metadata only without raw prompt text (`CL-20`).
 
 ## 6. Verification Evidence
-- Backend: `pytest` — **150 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
+- Backend: `pytest` — **153 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, observability (`DEC-12`), 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
 - Live Gemini evaluation (`backend/tests/eval/run_live_eval.py --live --delay 4.0`, `gemini-3.5-flash-lite`): **35/37 (94.6%)** overall accuracy, **0** Insight/Execution confusions, **1253.7 ms** mean latency.
 - Frontend: `npm run build` (`tsc -b && vite build`) and Playwright E2E (`frontend/tests/e2e/web_ui.spec.ts` — **3 passed**).
 

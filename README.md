@@ -29,7 +29,7 @@ flowchart LR
 ## Setup
 
 ### 1. Environment Variables
-Copy `.env.example` to `.env` if needed. No API key is required for local deterministic/offline mode (`GEMINI_API_KEY` and `AUTH_SECRET` are optional; a per-process random `AUTH_SECRET` is generated if unset). Per-actor rate limiting defaults to `120` requests/minute on chat/action routes (`429`), and SQLite lock contention returns `503`.
+Copy `.env.example` to `.env` if needed. No API key is required for local deterministic/offline mode (`GEMINI_API_KEY` and `AUTH_SECRET` are optional; a per-process random `AUTH_SECRET` is generated if unset). Per-actor rate limiting defaults to `120` requests/minute on chat/action routes (`429`), and SQLite lock contention returns `503`. Optional observability env vars: `LOG_LEVEL` (`INFO`), `LOG_FILE` (`logs/store_copilot.jsonl`, or `none` to disable), `LOG_FILE_LEVEL` (`DEBUG`), and `LOG_INCLUDE_TEXT` (`false`).
 
 ### 2. Backend (`uv`)
 ```bash
@@ -77,7 +77,8 @@ npm run test:e2e
 ## Documentation
 - Feature 001 Specification & Contracts: `specs/001-store-manager-copilot/spec.md`, `specs/001-store-manager-copilot/plan.md`, `specs/001-store-manager-copilot/contracts/api-and-tools.md`
 - Feature 002 Specification, Plan & Tasks (Hybrid Routing, Memory & Security Upgrade): `specs/002-intelligent-routing-memory-security/spec.md`, `specs/002-intelligent-routing-memory-security/plan.md`, `specs/002-intelligent-routing-memory-security/tasks.md`
-- ADRs (`DEC-01`–`DEC-11`): `docs/decisions/README.md`
+- ADRs (`DEC-01`–`DEC-12`): `docs/decisions/README.md`
+- Request Tracing & Logs: Terminal prints concise single-line summaries with `X-Request-ID`; detailed stage timings, SSE `ttft_ms`, Gemini `usage_metadata`, and stack traces are written to `backend/logs/store_copilot.jsonl` (`jq 'select(.request_id=="req-...")' backend/logs/store_copilot.jsonl`).
 - Interview Prep: `docs/interview/architecture-and-qa.md`
 - AI Usage Evidence: `docs/ai-usage.md`
 

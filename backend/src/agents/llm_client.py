@@ -7,7 +7,7 @@ import math
 import os
 import time
 from collections.abc import Iterator
-from typing import Protocol
+from typing import Any, Protocol
 
 from config import (
     CLASSIFICATION_ATTEMPT_TIMEOUT_SECONDS,
@@ -16,9 +16,27 @@ from config import (
     CLASSIFICATION_TOTAL_BUDGET_SECONDS,
 )
 from models.routing import IntentClassification
+from observability import StageTimer, log_event, record_stage_timing
 
 logger = logging.getLogger(__name__)
 _INTENT_CLASSIFICATION_JSON_SCHEMA = IntentClassification.model_json_schema()
+
+
+def _extract_usage_metadata(response: Any) -> dict[str, int]:
+    """Extract non-empty token counts from Gemini response.usage_metadata when available."""
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return {}
+    usage: dict[str, int] = {}
+    for src, dst in (
+        ("prompt_token_count", "prompt_tokens"),
+        ("candidates_token_count", "candidates_tokens"),
+        ("total_token_count", "total_tokens"),
+    ):
+        val = getattr(meta, src, None)
+        if isinstance(val, int):
+            usage[dst] = val
+    return usage
 
 
 def _extract_status_code(exc: Exception) -> int | None:
@@ -134,14 +152,17 @@ class GeminiLLMClient:
             if timeout_seconds is not None
             else self._total_budget_seconds
         )
+        overall_timer = StageTimer()
         deadline = time.monotonic() + total_budget
         max_attempts = 1 + self._max_transient_retries
 
         for attempt in range(max_attempts):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                record_stage_timing("classify_ms", overall_timer.elapsed_ms)
                 return None
             if attempt > 0 and remaining < self._retry_min_remaining_seconds:
+                record_stage_timing("classify_ms", overall_timer.elapsed_ms)
                 return None
             effective_timeout = min(self._attempt_timeout_seconds, remaining)
             timeout_ms = max(1, int(effective_timeout * 1000))
@@ -164,22 +185,72 @@ class GeminiLLMClient:
                     contents=user_context_payload,
                     config=config,
                 )
+                usage = _extract_usage_metadata(response)
                 raw_text = getattr(response, "text", None)
+                parsed_result: IntentClassification | None = None
                 if isinstance(raw_text, str) and raw_text.strip():
-                    return IntentClassification.model_validate_json(raw_text)
-                parsed = getattr(response, "parsed", None)
-                if parsed is not None:
-                    return IntentClassification.model_validate(parsed)
-                return None
+                    parsed_result = IntentClassification.model_validate_json(raw_text)
+                else:
+                    parsed = getattr(response, "parsed", None)
+                    if parsed is not None:
+                        parsed_result = IntentClassification.model_validate(parsed)
+                elapsed_ms = overall_timer.elapsed_ms
+                record_stage_timing("classify_ms", elapsed_ms)
+                if parsed_result is not None:
+                    log_event(
+                        logger,
+                        logging.DEBUG,
+                        "llm.classify",
+                        f"Gemini classify_intent succeeded ({parsed_result.intent_type.value})",
+                        model=self._model,
+                        attempts=attempt + 1,
+                        duration_ms=elapsed_ms,
+                        intent_type=parsed_result.intent_type.value,
+                        activity_id=parsed_result.activity_id.value if parsed_result.activity_id else None,
+                        response_language=parsed_result.response_language.value,
+                        usage=usage or None,
+                    )
+                return parsed_result
             except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (FR-044)
                 if _is_timeout_error(exc):
-                    logger.warning("Gemini classify_intent timed out; falling back to deterministic routing")
+                    elapsed_ms = overall_timer.elapsed_ms
+                    record_stage_timing("classify_ms", elapsed_ms)
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "llm.classify.timeout",
+                        "Gemini classify_intent timed out; falling back to deterministic routing",
+                        model=self._model,
+                        attempts=attempt + 1,
+                        duration_ms=elapsed_ms,
+                    )
                     return None
                 if _is_transient_retryable_error(exc) and attempt + 1 < max_attempts:
-                    logger.warning("Gemini classify_intent transient error (%s); checking retry budget", _extract_status_code(exc))
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "llm.classify.retry",
+                        f"Gemini classify_intent transient error ({_extract_status_code(exc)}); checking retry budget",
+                        model=self._model,
+                        attempt=attempt + 1,
+                        status_code=_extract_status_code(exc),
+                    )
                     continue
-                logger.warning("Gemini classify_intent failed (%s); falling back to deterministic routing", type(exc).__name__)
+                elapsed_ms = overall_timer.elapsed_ms
+                record_stage_timing("classify_ms", elapsed_ms)
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "llm.classify.failed",
+                    f"Gemini classify_intent failed ({type(exc).__name__}: {str(exc)[:200]}); falling back to deterministic routing",
+                    model=self._model,
+                    attempts=attempt + 1,
+                    status_code=_extract_status_code(exc),
+                    error_type=type(exc).__name__,
+                    duration_ms=elapsed_ms,
+                )
                 return None
+        record_stage_timing("classify_ms", overall_timer.elapsed_ms)
         return None
 
     def generate_text(self, system_prompt: str, user_prompt: str) -> str:
@@ -187,10 +258,22 @@ class GeminiLLMClient:
             return user_prompt
         from google.genai import types
 
+        timer = StageTimer()
         response = self._client.models.generate_content(
             model=self._model,
             contents=user_prompt,
             config=types.GenerateContentConfig(system_instruction=system_prompt),
+        )
+        elapsed_ms = timer.elapsed_ms
+        record_stage_timing("llm_generate_ms", elapsed_ms)
+        log_event(
+            logger,
+            logging.DEBUG,
+            "llm.generate",
+            "Gemini generate_text completed",
+            model=self._model,
+            duration_ms=elapsed_ms,
+            usage=_extract_usage_metadata(response) or None,
         )
         return response.text or user_prompt
 
@@ -200,16 +283,35 @@ class GeminiLLMClient:
             return
         from google.genai import types
 
+        timer = StageTimer()
         emitted = False
+        chunk_count = 0
+        last_usage: dict[str, int] = {}
         for chunk in self._client.models.generate_content_stream(
             model=self._model,
             contents=user_prompt,
             config=types.GenerateContentConfig(system_instruction=system_prompt),
         ):
+            u = _extract_usage_metadata(chunk)
+            if u:
+                last_usage = u
             text = getattr(chunk, "text", None)
             if text:
                 emitted = True
+                chunk_count += 1
                 yield text
+        elapsed_ms = timer.elapsed_ms
+        record_stage_timing("llm_generate_ms", elapsed_ms)
+        log_event(
+            logger,
+            logging.DEBUG,
+            "llm.generate_stream",
+            "Gemini generate_text_stream completed",
+            model=self._model,
+            chunks=chunk_count,
+            duration_ms=elapsed_ms,
+            usage=last_usage or None,
+        )
         if not emitted:
             yield user_prompt
 

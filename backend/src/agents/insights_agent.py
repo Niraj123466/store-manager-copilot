@@ -9,6 +9,7 @@ from typing import Any
 
 from agents.llm_client import DeterministicFallbackLLMClient, LLMClient
 from models.routing import ResponseLanguage
+from observability import StageTimer, bind_trace_fields, log_event, record_stage_timing
 from tools.insights_tools import InsightsToolkit
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,9 @@ _NUMERIC_OR_DATE_RE = re.compile(
 )
 _PLACEHOLDER_TOKEN_RE = re.compile(r"\[\[NUM_(\d+)\]\]")
 _MALFORMED_PLACEHOLDER_RE = re.compile(r"\[\[NUM|NUM_\d*\]\]?")
-_SAFE_CODE_ID_RE = re.compile(r"\b(?:P[123]|(?:SKU|DEL|TSK|STF|TX|ACT|REQ|SHF|NOTIF|EVT)-\d+)\b")
+_SAFE_CODE_ID_RE = re.compile(
+    r"\b(?:P[123]|(?:SKU|DEL|TSK|STF|TX|ACT|REQ|SHF|NOTIF|NTF|EVT)-(?:\d+|[A-F0-9]{8,}))\b"
+)
 
 
 def protect_numeric_tokens(summary: str) -> tuple[str, list[str]]:
@@ -72,9 +75,11 @@ class InsightsAgent:
     def _compute_insight(self, activity: str, params: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
         params = params or {}
         if activity == "ACT-01":
-            data = self._toolkit.get_sales_vs_target()
+            target_date = params.get("start_date")
+            data = self._toolkit.get_sales_vs_target(target_date=target_date)
+            label = "Yesterday" if not target_date else "Sales"
             summary = (
-                f"Yesterday ({data['date']}): Net Sales = {data['net_sales']} "
+                f"{label} ({data['date']}): Net Sales = {data['net_sales']} "
                 f"(Gross {data['gross_sales']}, Returns {data['returns']}), "
                 f"Target = {data['target']}, Variance = {data['variance_amount']} ({data['variance_pct']}%)."
                 if data["data_complete"]
@@ -90,7 +95,14 @@ class InsightsAgent:
                 metric=params.get("metric", "net_sales"),
             )
             top_p = data["top_products"][0]["name"] if data["top_products"] else "N/A"
-            summary = f"Rankings ({data['period_start']} to {data['period_end']} by {data['metric']}): top product = {top_p}."
+            bot_p = data["bottom_products"][0]["name"] if data["bottom_products"] else "N/A"
+            top_c = data["top_categories"][0]["category"] if data["top_categories"] else "N/A"
+            bot_c = data["bottom_categories"][0]["category"] if data["bottom_categories"] else "N/A"
+            summary = (
+                f"Rankings ({data['period_start']} to {data['period_end']} by {data['metric']}): "
+                f"top product = {top_p}, worst product = {bot_p}; "
+                f"top category = {top_c}, worst category = {bot_c}."
+            )
         elif activity == "ACT-04":
             data = self._toolkit.get_pos_basket_metrics(
                 start_date=params.get("start_date"), end_date=params.get("end_date")
@@ -98,13 +110,32 @@ class InsightsAgent:
             summary = f"POS Basket ({data['period_start']} to {data['period_end']}): {data['purchase_transaction_count']} purchases, Gross Sales = {data['gross_sales']}, Avg Basket = {data['average_basket_value']}."
         elif activity == "ACT-05":
             data = self._toolkit.get_low_stock_products()
-            summary = f"Stock alerts: {len(data['out_of_stock'])} out of stock, {len(data['below_reorder_level'])} below reorder level."
+            oos_list = ", ".join(f"{p['name']} ({p['product_id']}: {p['available_qty']})" for p in data["out_of_stock"][:5])
+            low_list = ", ".join(
+                f"{p['name']} ({p['product_id']}: {p['available_qty']}/{p['reorder_level']})"
+                for p in data["below_reorder_level"][:5]
+            )
+            parts = [
+                f"Stock alerts: {len(data['out_of_stock'])} out of stock, {len(data['below_reorder_level'])} below reorder level."
+            ]
+            if oos_list:
+                parts.append(f"- Out of stock: {oos_list}")
+            if low_list:
+                parts.append(f"- Below reorder level: {low_list}")
+            summary = "\n".join(parts)
         elif activity == "ACT-06":
             data = self._toolkit.get_overstocked_and_slow_moving()
             summary = f"Overstocked ({len(data['overstocked'])}) & slow-moving ({len(data['slow_moving'])}). Criteria: {data.get('criteria', data.get('disclosure'))}"
         elif activity == "ACT-07":
             data = self._toolkit.get_delivery_risks()
-            summary = f"Deliveries: {len(data['overdue'])} overdue, {len(data['at_risk'])} at risk, {len(data['discrepancy_reported'])} discrepancy reported."
+            parts = [
+                f"Deliveries: {len(data['overdue'])} overdue, {len(data['at_risk'])} at risk, {len(data['discrepancy_reported'])} discrepancy reported."
+            ]
+            if data["overdue"]:
+                parts.append("- Overdue: " + ", ".join(f"{d['delivery_id']} ({d['supplier_name']}, {d['expected_date']})" for d in data["overdue"][:5]))
+            if data["at_risk"]:
+                parts.append("- At risk: " + ", ".join(f"{d['delivery_id']} ({d['supplier_name']}, {d['expected_date']})" for d in data["at_risk"][:5]))
+            summary = "\n".join(parts)
         elif activity == "ACT-08":
             data = self._toolkit.get_high_return_products()
             summary = f"High-return exceptions: {len(data['flagged'])} flagged (store avg {data.get('store_avg_return_rate_pct')}%)."
@@ -112,25 +143,38 @@ class InsightsAgent:
             data = self._toolkit.get_understaffed_shifts(
                 start_date=params.get("start_date"), end_date=params.get("end_date")
             )
-            summary = f"Shifts ({data['window_start']} to {data['window_end']}): {len(data['understaffed_shifts'])} understaffed."
+            parts = [f"Shifts ({data['window_start']} to {data['window_end']}): {len(data['understaffed_shifts'])} understaffed."]
+            for s in data["understaffed_shifts"][:5]:
+                parts.append(
+                    f"- {s['shift_date']} ({s['shift_window']}): {s['planned_staff_count']}/{s['required_coverage']} staff (short {s['shortfall']})"
+                )
+            summary = "\n".join(parts)
         elif activity == "ACT-10":
             data = self._toolkit.get_daily_priorities()
-            summary = f"Daily priorities ({data['reference_date']}): P1={data['p1_count']}, P2={data['p2_count']}, P3={data['p3_count']}."
+            parts = [f"Daily priorities ({data['reference_date']}): P1={data['p1_count']}, P2={data['p2_count']}, P3={data['p3_count']}."]
+            for item in data["prioritized_items"][:5]:
+                parts.append(f"- [{item['tier']}] {item['reference_id']}: {item['title']}")
+            summary = "\n".join(parts)
         else:
             raise ValueError(f"Unsupported insight activity: {activity}")
         return summary, data
 
     _SYSTEM_PROMPT = (
-        "Translate or phrase only the template labels in the requested language while preserving "
-        "every [[NUM_k]] placeholder token verbatim and keeping comparison direction, trends, "
-        "rankings, and conclusions unchanged. Do not add any new numbers. "
-        "Use short Markdown bullet points (- item) on separate lines when listing multiple metrics."
+        "You are a helpful retail Store Manager Copilot. Rephrase the verified store metrics into "
+        "clear, simple, natural human language tailored to the manager's question, using short "
+        "Markdown bullet points (- item) on separate lines. Preserve every [[NUM_k]] placeholder "
+        "token verbatim and keep comparison direction, trends, rankings, and conclusions unchanged. "
+        "Do not add any new numbers."
     )
 
     @staticmethod
-    def _build_phrasing_prompt(response_language: ResponseLanguage) -> str:
+    def _build_phrasing_prompt(response_language: ResponseLanguage, user_message: str | None = None) -> str:
         lang_label = _LANGUAGE_LABELS.get(response_language, "English")
-        return f"{InsightsAgent._SYSTEM_PROMPT} Target response language: {lang_label}."
+        prompt = f"{InsightsAgent._SYSTEM_PROMPT} Target response language: {lang_label}."
+        if user_message:
+            safe_q = user_message.replace("\n", " ")[:300]
+            prompt += f" Manager question context: {safe_q}"
+        return prompt
 
     def handle(
         self,
@@ -138,20 +182,43 @@ class InsightsAgent:
         params: dict[str, Any] | None = None,
         *,
         response_language: ResponseLanguage = ResponseLanguage.EN,
+        user_message: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
+        tool_timer = StageTimer()
         summary, data = self._compute_insight(activity, params)
+        record_stage_timing("insight_tool_ms", tool_timer.elapsed_ms)
+        bind_trace_fields(activity_id=activity, response_language=response_language.value)
         if isinstance(self._llm, DeterministicFallbackLLMClient):
             return summary, data
         templated, expected_tokens = protect_numeric_tokens(summary)
         try:
-            raw_reply = self._llm.generate_text(self._build_phrasing_prompt(response_language), templated)
+            raw_reply = self._llm.generate_text(
+                self._build_phrasing_prompt(response_language, user_message=user_message),
+                templated,
+            )
             verified = verify_and_reinsert(raw_reply, expected_tokens)
             if verified is None:
-                logger.warning("Placeholder verification failed for %s; falling back to deterministic summary", activity)
+                bind_trace_fields(placeholder_guard_ok=False)
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "insights.placeholder_guard_failed",
+                    f"Placeholder verification failed for {activity}; falling back to deterministic summary",
+                    activity_id=activity,
+                    response_language=response_language.value,
+                )
                 return summary, data
+            bind_trace_fields(placeholder_guard_ok=True)
             return verified, data
         except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
-            logger.warning("LLM generate_text failed (%s); falling back to deterministic summary", type(exc).__name__)
+            log_event(
+                logger,
+                logging.WARNING,
+                "insights.generate_failed",
+                f"LLM generate_text failed ({type(exc).__name__}); falling back to deterministic summary",
+                activity_id=activity,
+                error_type=type(exc).__name__,
+            )
             return summary, data
 
     def handle_stream(
@@ -160,8 +227,12 @@ class InsightsAgent:
         params: dict[str, Any] | None = None,
         *,
         response_language: ResponseLanguage = ResponseLanguage.EN,
+        user_message: str | None = None,
     ) -> tuple[Iterator[str], dict[str, Any]]:
+        tool_timer = StageTimer()
         summary, data = self._compute_insight(activity, params)
+        record_stage_timing("insight_tool_ms", tool_timer.elapsed_ms)
+        bind_trace_fields(activity_id=activity, response_language=response_language.value)
         if isinstance(self._llm, DeterministicFallbackLLMClient):
             return self._llm.generate_text_stream(self._SYSTEM_PROMPT, summary), data
 
@@ -172,16 +243,34 @@ class InsightsAgent:
                 chunks = [
                     c
                     for c in self._llm.generate_text_stream(
-                        self._build_phrasing_prompt(response_language), templated
+                        self._build_phrasing_prompt(response_language, user_message=user_message),
+                        templated,
                     )
                     if c
                 ]
                 verified = verify_and_reinsert("".join(chunks), expected_tokens) if chunks else None
-                final_text = verified if verified is not None else summary
+                if verified is None:
+                    bind_trace_fields(placeholder_guard_ok=False)
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "insights.placeholder_guard_failed",
+                        f"Placeholder verification failed for {activity} stream; falling back to deterministic summary",
+                        activity_id=activity,
+                        response_language=response_language.value,
+                    )
+                    final_text = summary
+                else:
+                    bind_trace_fields(placeholder_guard_ok=True)
+                    final_text = verified
             except Exception as exc:  # noqa: BLE001 - fail-safe deterministic fallback (AUD-03)
-                logger.warning(
-                    "LLM generate_text_stream failed (%s); falling back to deterministic summary",
-                    type(exc).__name__,
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "insights.generate_stream_failed",
+                    f"LLM generate_text_stream failed ({type(exc).__name__}); falling back to deterministic summary",
+                    activity_id=activity,
+                    error_type=type(exc).__name__,
                 )
                 final_text = summary
             parts = final_text.split(" ")

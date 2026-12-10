@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -32,6 +33,17 @@ from models.contracts import (
     ToolResult,
 )
 from models.domain import AuditLogEntry
+from observability import (
+    RequestTrace,
+    StageTimer,
+    bind_trace_fields,
+    configure_logging,
+    get_trace_context,
+    log_event,
+    new_request_id,
+    reset_trace_context,
+    set_trace_context,
+)
 from repositories.audit_and_actions import AuditRepository, PendingActionRepository
 from repositories.read_repos import ReadOnlyStoreRepository
 from repositories.write_repos import WriteStoreRepository
@@ -63,6 +75,7 @@ def get_current_actor(
             outcome="rejected_403",
         )
         raise HTTPException(status_code=403, detail="Actor is not authorized for this store")
+    bind_trace_fields(actor_id=actor.actor_id, store_id=actor.store_id)
     return actor
 
 
@@ -107,6 +120,24 @@ def _default_dispatcher(action_type: str, payload: dict[str, Any], action_id: st
     return ToolResult(ok=False, error=f"No execution tool registered yet for {action_type}")
 
 
+def _trace_summary_fields(ctx: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "actor_id",
+        "session_id",
+        "agent_used",
+        "activity_id",
+        "response_language",
+        "fallback_used",
+        "pending_action_id",
+        "action_type",
+        "placeholder_guard_ok",
+        "blocked_threat",
+        "stage_timings_ms",
+        "message_preview",
+    )
+    return {k: ctx[k] for k in keys if ctx.get(k) is not None and ctx.get(k) != {}}
+
+
 def create_app(
     settings: Settings | None = None,
     db_conn: sqlite3.Connection | None = None,
@@ -115,6 +146,12 @@ def create_app(
     record_lookup: RecordLookup | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
+    configure_logging(
+        terminal_level=cfg.log_level,
+        log_file=cfg.log_file,
+        file_level=cfg.log_file_level,
+    )
+    http_logger = logging.getLogger("store_copilot.http")
     owns_conn = db_conn is None
     conn = ensure_thread_safe_connection(db_conn) if db_conn is not None else get_connection(cfg.db_path)
     seed_database(conn, reference_date=cfg.reference_date)
@@ -167,6 +204,66 @@ def create_app(
                 conn.close()
 
     app = FastAPI(title="Store Manager Copilot API", version="0.1.0", lifespan=_lifespan)
+
+    @app.middleware("http")
+    async def _request_tracing_middleware(request: Request, call_next: Any) -> Any:
+        req_id = new_request_id(request.headers.get("X-Request-ID"))
+        request.state.streaming_handled = False
+        token = set_trace_context(
+            {
+                "request_id": req_id,
+                "store_id": cfg.store_id,
+                "method": request.method,
+                "path": request.url.path,
+            }
+        )
+        timer = StageTimer()
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            elapsed_ms = timer.elapsed_ms
+            ctx = get_trace_context()
+            log_event(
+                http_logger,
+                logging.ERROR,
+                "http.error",
+                f"{request.method} {request.url.path} -> 500 ({elapsed_ms}ms)",
+                exc_info=True,
+                method=request.method,
+                path=request.url.path,
+                status_code=500,
+                total_ms=elapsed_ms,
+                error_type=type(exc).__name__,
+                **_trace_summary_fields(ctx),
+            )
+            reset_trace_context(token)
+            raise
+
+        response.headers["X-Request-ID"] = req_id
+        try:
+            if not getattr(request.state, "streaming_handled", False):
+                elapsed_ms = timer.elapsed_ms
+                status_code = response.status_code
+                lvl = (
+                    logging.ERROR
+                    if status_code >= 500
+                    else (logging.WARNING if status_code >= 400 else logging.INFO)
+                )
+                ctx = get_trace_context()
+                log_event(
+                    http_logger,
+                    lvl,
+                    "http.request",
+                    f"{request.method} {request.url.path} -> {status_code}",
+                    method=request.method,
+                    path=request.url.path,
+                    status_code=status_code,
+                    total_ms=elapsed_ms,
+                    **_trace_summary_fields(ctx),
+                )
+        finally:
+            reset_trace_context(token)
+        return response
 
     @app.exception_handler(sqlite3.OperationalError)
     def _sqlite_operational_error_handler(_request: Request, _exc: sqlite3.OperationalError) -> JSONResponse:
@@ -224,17 +321,89 @@ def create_app(
     @app.post("/api/chat", response_model=ChatResponse)
     def chat(req: ChatRequest, actor: RateLimitedActorDep) -> ChatResponse:
         result = coordinator.handle_message(req.session_id, req.message, actor_id=actor.actor_id)
+        if cfg.log_include_text and not get_trace_context().get("blocked_threat"):
+            bind_trace_fields(message_preview=req.message[:160])
         return ChatResponse(**result)
 
     @app.post("/api/chat/stream")
-    def chat_stream(req: ChatRequest, actor: RateLimitedActorDep) -> StreamingResponse:
+    def chat_stream(req: ChatRequest, request: Request, actor: RateLimitedActorDep) -> StreamingResponse:
         coordinator.ensure_session_owner(req.session_id, actor_id=actor.actor_id)
+        request.state.streaming_handled = True
+        parent_ctx = get_trace_context()
 
         def _events() -> Iterator[str]:
-            for event_name, payload in coordinator.handle_message_stream(
-                req.session_id, req.message, actor_id=actor.actor_id
-            ):
-                yield f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
+            stream_trace = RequestTrace(
+                data={
+                    **parent_ctx,
+                    "session_id": req.session_id,
+                    "actor_id": actor.actor_id,
+                    "method": "POST",
+                    "path": "/api/chat/stream",
+                    "stage_timings_ms": dict(parent_ctx.get("stage_timings_ms") or {}),
+                }
+            )
+            stream_timer = StageTimer()
+            first_chunk_ms: float | None = None
+            chunk_count = 0
+            done_payload: dict[str, Any] | None = None
+            stream_err: Exception | None = None
+            stream_iter = iter(
+                coordinator.handle_message_stream(
+                    req.session_id, req.message, actor_id=actor.actor_id
+                )
+            )
+            try:
+                while True:
+                    step_token = set_trace_context(stream_trace)
+                    try:
+                        event_name, payload = next(stream_iter)
+                    except StopIteration:
+                        break
+                    finally:
+                        reset_trace_context(step_token)
+
+                    if event_name == "chunk":
+                        chunk_count += 1
+                        if first_chunk_ms is None:
+                            first_chunk_ms = stream_timer.elapsed_ms
+                    elif event_name == "done":
+                        done_payload = payload
+                    yield f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
+            except Exception as exc:
+                stream_err = exc
+                raise
+            finally:
+                total_ms = stream_timer.elapsed_ms
+                ctx = stream_trace.snapshot()
+                if cfg.log_include_text and not ctx.get("blocked_threat"):
+                    ctx["message_preview"] = req.message[:160]
+                if done_payload is not None and not ctx.get("agent_used"):
+                    ctx["agent_used"] = done_payload.get("agent_used")
+                status_code = 500 if stream_err is not None else (200 if done_payload is not None else 499)
+                lvl = (
+                    logging.ERROR
+                    if stream_err is not None
+                    else (logging.INFO if done_payload is not None else logging.WARNING)
+                )
+                log_token = set_trace_context(stream_trace)
+                try:
+                    log_event(
+                        http_logger,
+                        lvl,
+                        "http.stream",
+                        f"POST /api/chat/stream -> {status_code}",
+                        exc_info=stream_err is not None,
+                        method="POST",
+                        path="/api/chat/stream",
+                        status_code=status_code,
+                        total_ms=total_ms,
+                        ttft_ms=first_chunk_ms,
+                        chunks=chunk_count,
+                        error_type=type(stream_err).__name__ if stream_err is not None else None,
+                        **_trace_summary_fields(ctx),
+                    )
+                finally:
+                    reset_trace_context(log_token)
 
         return StreamingResponse(_events(), media_type="text/event-stream")
 
@@ -264,5 +433,20 @@ def create_app(
     return app
 
 
-app = create_app()
+class _LazyASGIApp:
+    """Defer create_app() until first ASGI lifespan/request so test imports never touch default DB_PATH."""
+
+    def __init__(self) -> None:
+        self._app: FastAPI | None = None
+
+    def _get_app(self) -> FastAPI:
+        if self._app is None:
+            self._app = create_app()
+        return self._app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self._get_app()(scope, receive, send)
+
+
+app = _LazyASGIApp()
 

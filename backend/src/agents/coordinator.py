@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -31,7 +32,10 @@ from agents.security_guard import (
 )
 from db.connection import immediate_transaction
 from models.routing import IntentClassification, IntentType, ResponseLanguage
+from observability import StageTimer, bind_trace_fields, log_event, record_stage_timing
 from repositories.audit_and_actions import AuditRepository
+
+logger = logging.getLogger(__name__)
 
 _WRITE_MARKERS = (
     "replenish",
@@ -376,21 +380,36 @@ class Coordinator:
     ) -> tuple[str, dict[str, Any], dict[str, Any] | None, tuple[str, dict[str, Any], ResponseLanguage] | None]:
         """Shared security, memory, classification, and fallback resolution for sync & stream (FR-045)."""
         effective_actor = actor_id or self._actor_id
+        bind_trace_fields(session_id=session_id, actor_id=effective_actor, store_id=self._store_id)
         self.ensure_session_owner(session_id, actor_id=effective_actor)
         try:
             self._memory.ensure_session_authorized(session_id, self._store_id, effective_actor)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+        mem_timer = StageTimer()
         last_meta = self._get_last_assistant_metadata(session_id)
         mem_ctx = self._memory.load_context(session_id)
+        record_stage_timing("memory_load_ms", mem_timer.elapsed_ms)
+        log_event(
+            logger,
+            logging.DEBUG,
+            "memory.loaded",
+            "Loaded hybrid session context",
+            recent_turns=len(mem_ctx.recent_turns),
+            validated_records=len(mem_ctx.validated_records),
+            expired_by_ttl=mem_ctx.expired_by_ttl,
+            duration_ms=mem_timer.elapsed_ms,
+        )
         self._save_turn(session_id, "user", message, {})
         resolver = DeterministicEntityResolver(self._conn, self._store_id, effective_actor, self._ref_iso)
 
         # 1. Deterministic security pre-guards (FR-052..054)
+        sec_timer = StageTimer()
         threat = detect_deterministic_injection(message) or detect_unauthorized_store_reference(
             message, self._store_id
         )
+        record_stage_timing("security_guard_ms", sec_timer.elapsed_ms)
         if threat is not None:
             log_injection_blocked(
                 self._audit,
@@ -401,6 +420,16 @@ class Coordinator:
                 threat_category=threat,
                 message=message,
             )
+            bind_trace_fields(agent_used="Coordinator", fallback_used=False, blocked_threat=threat)
+            log_event(
+                logger,
+                logging.WARNING,
+                "security.blocked",
+                f"Blocked unsafe prompt via deterministic guard ({threat})",
+                detection_source="deterministic_guard",
+                threat_category=threat,
+                prompt_length=len(message),
+            )
             self._save_turn(session_id, "assistant", FIXED_PROMPT_INJECTION_REFUSAL, {})
             return (
                 effective_actor,
@@ -410,10 +439,12 @@ class Coordinator:
             )
 
         if is_action_status_query(message):
+            bind_trace_fields(agent_used="Coordinator", fallback_used=False)
             resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
             return (effective_actor, last_meta, resp, None)
 
         if is_chat_approval_request(message):
+            bind_trace_fields(agent_used="Coordinator", fallback_used=False)
             resp = self._handle_chat_approval_request(session_id, message, resolver, mem_ctx)
             return (effective_actor, last_meta, resp, None)
 
@@ -425,6 +456,7 @@ class Coordinator:
             resolver=resolver,
         )
         if act05_followup_resp is not None:
+            bind_trace_fields(agent_used="InsightsAgent", activity_id="ACT-05-followup", fallback_used=False)
             return (effective_actor, last_meta, act05_followup_resp, None)
 
         # 2. Hybrid structured classification (when configured & healthy)
@@ -440,6 +472,20 @@ class Coordinator:
                     threat_category="model_detected_injection",
                     message=message,
                 )
+                bind_trace_fields(
+                    agent_used="Coordinator",
+                    fallback_used=False,
+                    blocked_threat="model_detected_injection",
+                )
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "security.blocked",
+                    "Blocked unsafe prompt via classifier (model_detected_injection)",
+                    detection_source="classifier",
+                    threat_category="model_detected_injection",
+                    prompt_length=len(message),
+                )
                 self._save_turn(session_id, "assistant", FIXED_PROMPT_INJECTION_REFUSAL, {})
                 return (
                     effective_actor,
@@ -448,6 +494,7 @@ class Coordinator:
                     None,
                 )
             if classification.intent_type == IntentType.OUT_OF_SCOPE:
+                bind_trace_fields(agent_used="Coordinator", fallback_used=False)
                 self._save_turn(session_id, "assistant", FIXED_OUT_OF_SCOPE_RESPONSE, {})
                 return (
                     effective_actor,
@@ -456,6 +503,7 @@ class Coordinator:
                     None,
                 )
             if classification.intent_type == IntentType.CLARIFICATION_NEEDED:
+                bind_trace_fields(agent_used="Coordinator", fallback_used=False)
                 if is_action_status_query(message):
                     resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
                     return (effective_actor, last_meta, resp, None)
@@ -472,6 +520,12 @@ class Coordinator:
                 )
             if classification.intent_type == IntentType.INSIGHT and classification.activity_id is not None:
                 params = self._build_insight_params(classification, resolver)
+                bind_trace_fields(
+                    agent_used="InsightsAgent",
+                    activity_id=classification.activity_id.value,
+                    response_language=classification.response_language.value,
+                    fallback_used=False,
+                )
                 return (
                     effective_actor,
                     last_meta,
@@ -483,12 +537,20 @@ class Coordinator:
                 and classification.activity_id is not None
                 and self._execution is not None
             ):
+                exec_timer = StageTimer()
                 resp, entities = self._execution.handle_classified_intent(
                     session_id=session_id,
                     message=message,
                     classification=classification,
                     last_meta=last_meta,
                     memory_ctx=mem_ctx,
+                )
+                record_stage_timing("execution_prepare_ms", exec_timer.elapsed_ms)
+                bind_trace_fields(
+                    agent_used="ExecutionAgent",
+                    activity_id=classification.activity_id.value,
+                    response_language=classification.response_language.value,
+                    fallback_used=False,
                 )
                 pa = resp.get("pending_action")
                 action_refs = (
@@ -512,8 +574,10 @@ class Coordinator:
                 return (effective_actor, last_meta, resp, None)
 
         # 3. Safe deterministic fallback (DEC-08, CL-16, CL-19, FR-043)
+        bind_trace_fields(fallback_used=True)
         m_lower = message.lower()
         if _is_compound_offline_request(m_lower):
+            bind_trace_fields(agent_used="Coordinator")
             self._save_turn(session_id, "assistant", MULTI_ACTIVITY_CLARIFICATION, {})
             return (
                 effective_actor,
@@ -524,13 +588,16 @@ class Coordinator:
 
         activity, params = _detect_insight_activity(message)
         if activity is not None:
+            bind_trace_fields(agent_used="InsightsAgent", activity_id=activity, response_language=ResponseLanguage.EN.value)
             return (effective_actor, last_meta, None, (activity, params, ResponseLanguage.EN))
 
         if is_action_status_query(message):
+            bind_trace_fields(agent_used="Coordinator")
             resp = self._handle_action_status_query(session_id, message, resolver, mem_ctx)
             return (effective_actor, last_meta, resp, None)
 
         if self._execution is not None:
+            exec_timer = StageTimer()
             handler_with_entities = getattr(self._execution, "handle_request_with_entities", None)
             if callable(handler_with_entities):
                 resp, entities = handler_with_entities(
@@ -541,6 +608,8 @@ class Coordinator:
                     session_id=session_id, message=message, last_meta=last_meta, memory_ctx=mem_ctx
                 )
                 entities = []
+            record_stage_timing("execution_prepare_ms", exec_timer.elapsed_ms)
+            bind_trace_fields(agent_used="ExecutionAgent")
             if (
                 resp.get("pending_action") is None
                 and "I can help with store insights" in resp.get("reply", "")

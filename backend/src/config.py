@@ -43,6 +43,10 @@ class Settings:
     rate_limit_per_minute: int = 120
     classification_total_budget_seconds: float = CLASSIFICATION_TOTAL_BUDGET_SECONDS
     classification_attempt_timeout_seconds: float = CLASSIFICATION_ATTEMPT_TIMEOUT_SECONDS
+    log_level: str = "INFO"
+    log_file: Path | None = None
+    log_file_level: str = "DEBUG"
+    log_include_text: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -56,6 +60,11 @@ class Settings:
         model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         auth_secret = os.getenv("AUTH_SECRET") or secrets.token_urlsafe(32)
         rate_limit = max(1, int(os.getenv("RATE_LIMIT_PER_MINUTE", "120")))
+        log_level = os.getenv("LOG_LEVEL", "INFO")
+        log_file_raw = os.getenv("LOG_FILE", "logs/store_copilot.jsonl").strip()
+        log_file = None if log_file_raw.lower() in ("", "none", "off") else Path(log_file_raw)
+        log_file_level = os.getenv("LOG_FILE_LEVEL", "DEBUG")
+        log_include_text = os.getenv("LOG_INCLUDE_TEXT", "false").strip().lower() in ("1", "true", "yes")
         return cls(
             db_path=db_path,
             reference_date=ref_date,
@@ -64,5 +73,9 @@ class Settings:
             gemini_model=model,
             auth_secret=auth_secret,
             rate_limit_per_minute=rate_limit,
+            log_level=log_level,
+            log_file=log_file,
+            log_file_level=log_file_level,
+            log_include_text=log_include_text,
         )
 
