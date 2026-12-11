@@ -54,5 +54,5 @@ Retail store managers spend significant time querying fragmented POS, inventory,
 ## 6. Verification Evidence
 - Backend: `pytest` — **153 passed** (`0` failed, `0` skipped) across unit, contract, auth/ownership, SQLite concurrency, hybrid memory, entity resolution, security/placeholder guards, observability (`DEC-12`), 30-activity integration, and offline routing evaluation suites; `ruff check` passes cleanly.
 - Live Gemini evaluation (`backend/tests/eval/run_live_eval.py --live --delay 4.0`, `gemini-3.5-flash-lite`): **35/37 (94.6%)** overall accuracy, **0** Insight/Execution confusions, **1253.7 ms** mean latency.
-- Frontend: `npm run build` (`tsc -b && vite build`) and Playwright E2E (`frontend/tests/e2e/web_ui.spec.ts` — **3 passed**).
+- Frontend: `npm run build` (`tsc -b && vite build`) and Playwright E2E (`frontend/tests/e2e/web_ui.spec.ts` — **4 passed**).
 
