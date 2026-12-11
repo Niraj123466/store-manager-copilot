@@ -15,8 +15,6 @@ Thumbs.db
 
 # Logs & Databases
 *.log
-*.jsonl
-logs/
 *.sqlite
 *.db
 
@@ -30,7 +28,4 @@ node_modules/
 dist/
 build/
 coverage/
-
-# notes
-INTERVIEW_CONTEXT.md
 

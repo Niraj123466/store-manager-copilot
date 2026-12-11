@@ -77,6 +77,7 @@ flowchart LR
 ├── docs/
 │   ├── decisions/README.md         # ADRs (DEC-01..DEC-12)
 │   ├── interview/                  # Architecture & QA walkthrough
+│   ├── postman/                    # Postman collection for API testing
 │   ├── reference/                  # Original assignment PDF
 │   └── ai-usage.md                 # AI-assisted engineering & review log
 └── specs/                          # GitHub Spec Kit v1.4.7 specs, plans, tasks & checklists
@@ -189,6 +190,7 @@ This project was built using **GitHub Spec Kit v1.4.7** and governed small-batch
 - Feature 002 (Hybrid Routing, Memory & Security): [spec.md](specs/002-intelligent-routing-memory-security/spec.md), [plan.md](specs/002-intelligent-routing-memory-security/plan.md), [tasks.md](specs/002-intelligent-routing-memory-security/tasks.md)
 - ADRs (`DEC-01`–`DEC-12`): [docs/decisions/README.md](docs/decisions/README.md)
 - Request Tracing & Logs: Terminal prints concise summaries with `X-Request-ID`; detailed stage timings, SSE `ttft_ms`, Gemini `usage_metadata`, and tracebacks are written to `backend/logs/store_copilot.jsonl`.
+- API Collection: [docs/postman/Store_Manager_Copilot.postman_collection.json](docs/postman/Store_Manager_Copilot.postman_collection.json)
 - Interview Prep: [docs/interview/architecture-and-qa.md](docs/interview/architecture-and-qa.md)
 - AI Usage Evidence: [docs/ai-usage.md](docs/ai-usage.md)
 
